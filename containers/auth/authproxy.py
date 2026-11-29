@@ -82,6 +82,7 @@ class AgentRecord:
 @dataclass(frozen=True)
 class RuntimeConfig:
     user_domain: str
+    base_virtualhost: str
     ldap_host: str
     ldap_port: int
     ldap_base_dn: str
@@ -245,6 +246,7 @@ def load_config():
     agents_by_id, agents_by_user = load_agent_registry(env("AUTH_PROXY_AGENT_REGISTRY", DEFAULT_AGENT_REGISTRY))
     return RuntimeConfig(
         user_domain=env("USER_DOMAIN").lower(),
+        base_virtualhost=env("BASE_VIRTUALHOST").lower(),
         ldap_host=env("LDAP_HOST"),
         ldap_port=ldap_port,
         ldap_base_dn=env("LDAP_BASE_DN"),
@@ -1107,6 +1109,19 @@ async def proxy_websocket(path: str, websocket: WebSocket):
     if explicit_agent is not None or current_path in {LOGIN_PATH, LOGOUT_PATH, "/health"}:
         await websocket.close(code=4404, reason="websocket path not routed")
         return
+
+    if "origin" in websocket.headers:
+        # Traefik redirects HTTP to HTTPS. Validate the browser origin against
+        # the configured route before forwarding the upgrade over loopback.
+        origins = websocket.headers.getlist("origin")
+        expected_origin = f"https://{config.base_virtualhost}"
+        if (
+            not config.base_virtualhost
+            or len(origins) != 1
+            or origins[0].lower() not in (expected_origin, f"{expected_origin}:443")
+        ):
+            await websocket.close(code=4403, reason="Untrusted dashboard origin.")
+            return
 
     log_auth_event(
         "auth_success",

@@ -16,11 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15.2"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -40,20 +40,25 @@ jobs:
     runs-on: ubuntu-latest
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # renovate: datasource=npm packageName=corepack
+      COREPACK_VERSION: 0.36.0
     defaults:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - name: Enable Corepack (Yarn 4 from package.json)
-        run: corepack enable
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.1.0
         with:
-          node-version: "24"
-          cache: yarn
-          cache-dependency-path: ui/yarn.lock
+          node-version: "26.13.1"
+
+      - name: Install and enable Corepack
+        run: npm install -g corepack@${COREPACK_VERSION} && corepack enable
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.yarn/berry/cache
+          key: "yarn-${{ runner.os }}-${{ hashFiles('ui/yarn.lock') }}"
 
       - name: Install dependencies
         run: yarn install --immutable

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AUTHPROXY_PATH = ROOT / "containers" / "auth" / "authproxy.py"
 
 try:
+    import aiohttp  # noqa: F401
     import fastapi  # noqa: F401
     import httpx  # noqa: F401
     import itsdangerous  # noqa: F401
@@ -102,6 +104,7 @@ class AuthProxyHttpTest(unittest.TestCase):
             os.environ,
             {
                 "USER_DOMAIN": "example.org",
+                "BASE_VIRTUALHOST": "agents.example.org",
                 "LDAP_HOST": "127.0.0.1",
                 "LDAP_PORT": "389",
                 "LDAP_BASE_DN": "dc=example,dc=org",
@@ -297,6 +300,68 @@ class AuthProxyHttpTest(unittest.TestCase):
                 with client.websocket_connect("/api/pty"):
                     pass
         self.assertEqual(raised.exception.code, 4401)
+
+    def test_websocket_relays_authenticated_same_origin_connection(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        async def echo(request):
+            websocket = web.WebSocketResponse()
+            await websocket.prepare(request)
+            message = await websocket.receive_str()
+            await websocket.send_json(
+                {
+                    "message": message,
+                    "user": request.headers.get("X-Hermes-Authenticated-User"),
+                    "host": request.host,
+                    "origin": request.headers.get("Origin"),
+                }
+            )
+            await websocket.close()
+            return websocket
+
+        upstream = web.Application()
+        upstream.router.add_get("/api/pty", echo)
+        with self.client() as client, ExitStack() as cleanup:
+            server = TestServer(upstream)
+            client.portal.call(server.start_server)
+            cleanup.callback(client.portal.call, server.close)
+            registry = json.loads(self.registry_path.read_text(encoding="utf-8"))
+            registry["agents"][0]["upstream_url"] = str(server.make_url("/"))
+            registry_path = Path(self.temp_dir.name) / "websocket_agents.json"
+            registry_path.write_text(json.dumps(registry), encoding="utf-8")
+            cleanup.enter_context(mock.patch.dict(os.environ, {"AUTH_PROXY_AGENT_REGISTRY": str(registry_path)}))
+
+            self.login(client)
+            with client.websocket_connect(
+                "wss://agents.example.org/api/pty", headers={"origin": "https://agents.example.org"}
+            ) as websocket:
+                websocket.send_text("hello")
+                self.assertEqual(
+                    websocket.receive_json(),
+                    {"message": "hello", "user": "alice", "host": "127.0.0.1:9120", "origin": None},
+                )
+
+    def test_websocket_rejects_untrusted_origin_before_connecting_upstream(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        async def close_upstream(agent, websocket, authenticated_username):
+            await websocket.close(code=1011)
+
+        with (
+            self.client() as client,
+            mock.patch.object(self.authproxy, "proxy_websocket_to_agent", side_effect=close_upstream) as upstream,
+        ):
+            self.login(client)
+            for origin in ("https://unrelated.example", "https://agents.example.org:8443", "null"):
+                with self.subTest(origin=origin), self.assertRaises(WebSocketDisconnect) as raised:
+                    with client.websocket_connect(
+                        "wss://agents.example.org/api/pty",
+                        headers={"origin": origin, "x-forwarded-host": "unrelated.example"},
+                    ):
+                        pass
+                self.assertEqual(raised.exception.code, 4403)
+            upstream.assert_not_called()
 
     def test_unconfigured_proxy_returns_503_page(self):
         with mock.patch.dict(os.environ, {"USER_DOMAIN": ""}), self.client() as client:

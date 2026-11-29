@@ -1,51 +1,36 @@
-FROM docker.io/nousresearch/hermes-agent:v2026.9.24
+FROM docker.io/nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854
 LABEL org.opencontainers.image.title="hermes-agent-hermes"
 LABEL org.opencontainers.image.description="Thin wrapper around the upstream Hermes runtime image"
 
-ENV VIRTUAL_ENV=/opt/hermes/.venv
-ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
-
+# s6 starts as root to prepare the data volume, then runs Hermes as hermes.
 USER root
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash \
-    curl \
     gh \
-    git \
     less \
-    pip \
-    python3-googleapi \
-    python3-google-auth-oauthlib \
+    poppler-utils \
+    python3-pip \
     sudo \
-    vim
+    tesseract-ocr \
+    vim \
+    && rm -rf /var/lib/apt/lists/*
 
-# Every runtime dependency is pinned so the same tag rebuilds the same image.
-RUN pip install --no-cache-dir --break-system-packages \
+# Use system pip to install into the pip-free environment used by the agent.
+# Keep the packages already installed by upstream at their resolved versions.
+RUN /usr/bin/python3 -m pip --python "$HERMES_PYTHON" list --format=freeze > /tmp/hermes-constraints.txt \
+    && PIP_CONSTRAINT=/tmp/hermes-constraints.txt /usr/bin/python3 -m pip --python "$HERMES_PYTHON" install --no-cache-dir \
     ddgs==9.16.0 \
-    edge-tts==7.2.7 \
-    lark-oapi==1.5.3 \
+    edge-tts==7.3.1 \
+    lark-oapi==1.7.5 \
     pytesseract==0.3.13 \
-    pdf2image==1.17.0 \
-    qrcode==7.4.2
+    pdf2image==1.17.1 \
+    && rm /tmp/hermes-constraints.txt
 
-RUN cd /opt/hermes && npx --yes agent-browser@0.35.1 install --with-deps
+# Upstream's lock intentionally overrides some installed package requirements.
+RUN /command/s6-setuidgid hermes "$HERMES_PYTHON" -c \
+    'import ddgs, edge_tts, lark_oapi, pdf2image, pytesseract, qrcode, googleapiclient, google_auth_oauthlib'
 
-RUN cd /opt/hermes/web && npm install && npm run build
-COPY favicon.ico /tmp/favicon.ico
-RUN install -Dm0644 /tmp/favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico \
-    && install -Dm0644 /tmp/favicon.ico /opt/hermes/web/public/favicon.ico \
-    && install -Dm0644 /tmp/favicon.ico /opt/hermes/website/static/img/favicon.ico \
-    && rm -f /tmp/favicon.ico
-RUN cd && npm install -g @qwen-code/qwen-code@0.23.2
+RUN npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0 \
+    && npm cache clean --force
 
-RUN apt-get clean autoclean && apt-get autoremove --yes && rm -rf /var/lib/{apt,dpkg,cache,log}/* && touch /var/lib/dpkg/status
-
-# Preserve the upstream dispatcher and s6 runtime contract by inheriting its
-# ENTRYPOINT. The dispatcher execs /init for the normal container runtime, and
-# cont-init runs as root before dropping supervised Hermes processes to hermes.
-RUN chown -R root:root /opt/hermes \
-    && chmod -R a+rX /opt/hermes \
-    && chmod -R a-w /opt/hermes \
-    && mkdir -p /opt/data
-
-USER root
+COPY --chmod=0644 favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico

@@ -5,7 +5,7 @@ module.exports = {
     browser: true,
     es2020: true,
   },
-  extends: ["plugin:vue/essential", "eslint:recommended", "@vue/prettier"],
+  extends: ["plugin:vue/vue2-essential", "eslint:recommended", "@vue/prettier"],
   parserOptions: {
     parser: "@babel/eslint-parser",
     requireConfigFile: false,

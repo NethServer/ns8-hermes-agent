@@ -167,6 +167,10 @@ def build_authproxy_env(shared_environment):
         "TZ": timezone_value(shared_environment),
     }
 
+    base_virtualhost = (shared_environment.get(BASE_VIRTUALHOST_ENV) or "").strip().lower()
+    if base_virtualhost:
+        env_data[BASE_VIRTUALHOST_ENV] = base_virtualhost
+
     user_domain = (shared_environment.get(USER_DOMAIN_ENV) or "").strip().lower()
     if user_domain:
         env_data.update(public_runtime_env(user_domain))

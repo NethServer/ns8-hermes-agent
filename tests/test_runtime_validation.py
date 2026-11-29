@@ -555,6 +555,7 @@ class HermesAuthProxyTest(unittest.TestCase):
         )
         values = {
             "user_domain": "example.org",
+            "base_virtualhost": "agents.example.org",
             "ldap_host": "ldap.example.org",
             "ldap_port": 389,
             "ldap_base_dn": "dc=example,dc=org",
@@ -578,6 +579,7 @@ class HermesAuthProxyTest(unittest.TestCase):
         )
         values = {
             "user_domain": "example.org",
+            "base_virtualhost": "agents.example.org",
             "ldap_host": "ldap.example.org",
             "ldap_port": 389,
             "ldap_base_dn": "dc=example,dc=org",
@@ -1794,7 +1796,7 @@ class HermesModuleStateTest(unittest.TestCase):
         self.assertIn("HERMES_DASHBOARD=true", service_template)
         self.assertIn("HERMES_DASHBOARD_HOST=127.0.0.1", service_template)
         self.assertIn("HERMES_DASHBOARD_PORT=9120", service_template)
-        self.assertIn("HERMES_DASHBOARD_INSECURE=true", service_template)
+        self.assertNotIn("HERMES_DASHBOARD_INSECURE", service_template)
         self.assertIn("gateway run", service_template)
         self.assertNotIn("seed-agent-home", service_template)
 
@@ -1838,40 +1840,26 @@ class HermesModuleStateTest(unittest.TestCase):
     def test_hermes_containerfile_uses_expected_base_image(self):
         containerfile = HERMES_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/nousresearch/hermes-agent:v2026.9.24", containerfile)
-        self.assertIn(
-            "RUN cd /opt/hermes && npx --yes agent-browser@0.35.1 install --with-deps",
-            containerfile,
+        self.assertEqual(
+            containerfile.splitlines()[0],
+            "FROM docker.io/nousresearch/hermes-agent:v0.23.5"
+            "@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854",
         )
-        self.assertIn("edge-tts==7.2.7", containerfile)
-        self.assertIn("lark-oapi==1.5.3", containerfile)
-        self.assertIn("qrcode==7.4.2", containerfile)
-        # Reproducible builds: no floating pip or npm versions.
-        for line in containerfile.splitlines():
-            stripped = line.strip().rstrip("\\").strip()
-            if stripped.startswith("RUN pip install") or stripped.startswith("npm install -g") or "@latest" in stripped:
-                self.assertNotIn("@latest", stripped, line)
-        pip_block = containerfile.split("RUN pip install", 1)[1].split("\n\n", 1)[0]
+        pip_install = 'pip --python "$HERMES_PYTHON" install --no-cache-dir'
+        self.assertIn(pip_install, containerfile)
+        pip_block = containerfile.split(pip_install, 1)[1].split("\n    &&", 1)[0]
         for package in pip_block.replace("\\", " ").split():
-            if package.startswith("-") or package in {"--no-cache-dir", "--break-system-packages"}:
-                continue
             self.assertRegex(package, r"^[A-Za-z0-9_.-]+==[0-9][A-Za-z0-9_.]*$", f"unpinned pip package: {package}")
-        self.assertIn("npm install -g @qwen-code/qwen-code@0.23.2", containerfile)
-        self.assertNotIn("COPY containers/hermes/entrypoint.sh /entrypoint.sh", containerfile)
-        self.assertNotIn('ENTRYPOINT [ "/entrypoint.sh" ]', containerfile)
+        self.assertIn("npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0", containerfile)
         self.assertNotIn("USER hermes", containerfile)
         self.assertIn("USER root", containerfile)
         self.assertFalse(
-            any(line.lstrip().startswith("ENTRYPOINT") for line in containerfile.splitlines()),
-            "the wrapper must inherit the upstream entrypoint",
+            any(line.lstrip().startswith(("ENTRYPOINT", "ENV PATH")) for line in containerfile.splitlines()),
+            "the wrapper must inherit the upstream entrypoint and PATH",
         )
-        self.assertIn("COPY favicon.ico /tmp/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/hermes_cli/web_dist/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/web/public/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/website/static/img/favicon.ico", containerfile)
-        self.assertNotIn("FROM docker.io/node:24.11.1-slim AS dashboard-builder", containerfile)
-        self.assertNotIn("COPY patch_dashboard_source.py /opt/hermes/patch_dashboard_source.py", containerfile)
-        self.assertNotIn("ns8-web-dist", containerfile)
+        self.assertIn("COPY --chmod=0644 favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico", containerfile)
+        self.assertNotIn("npm run build", containerfile)
+        self.assertNotIn("agent-browser", containerfile)
 
     def test_build_images_script_builds_hermes_from_its_own_context(self):
         build_script = BUILD_IMAGES_PATH.read_text(encoding="utf-8")
@@ -1887,17 +1875,19 @@ class HermesModuleStateTest(unittest.TestCase):
     def test_auth_containerfile_installs_proxy_runtime(self):
         containerfile = AUTH_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/python:3.12-slim", containerfile)
+        self.assertIn("FROM docker.io/python:3.15.2-slim-trixie", containerfile)
         self.assertIn('org.opencontainers.image.title="hermes-agent-auth"', containerfile)
-        self.assertIn("aiohttp==3.12.13", containerfile)
-        self.assertIn("fastapi==0.115.12", containerfile)
-        self.assertIn("ldap3==2.9.1", containerfile)
+        requirements = (AUTHPROXY_PATH.parents[2] / "tests/requirements-auth.txt").read_text().splitlines()
+        self.assertEqual(
+            {line.strip().rstrip("\\").strip() for line in containerfile.splitlines() if "==" in line},
+            {line for line in requirements if line and not line.startswith("#")},
+        )
         self.assertIn("COPY authproxy.py /app/authproxy.py", containerfile)
 
     def test_socket_containerfile_installs_relay_runtime(self):
         containerfile = SOCKET_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/alpine:3.21", containerfile)
+        self.assertIn("FROM docker.io/alpine:3.24.4", containerfile)
         self.assertIn('org.opencontainers.image.title="hermes-agent-socket"', containerfile)
         self.assertIn("apk add --no-cache socat", containerfile)
         self.assertIn('ENTRYPOINT ["/usr/bin/socat"]', containerfile)
@@ -1938,7 +1928,8 @@ class HermesModuleStateTest(unittest.TestCase):
     def test_ci_harness_supports_yarn4_and_current_ns8(self):
         for workflow_path in (TEST_WORKFLOW_PATH, RENOVATE_UI_WORKFLOW_PATH):
             workflow = workflow_path.read_text(encoding="utf-8")
-            self.assertLess(workflow.index("corepack enable"), workflow.index("uses: actions/setup-node@v4"))
+            self.assertLess(workflow.index("uses: actions/setup-node@"), workflow.index("corepack enable"))
+            self.assertLess(workflow.index("corepack enable"), workflow.index("yarn install --immutable"))
 
         kickstart = KICKSTART_PATH.read_text(encoding="utf-8")
         self.assertIn("runagent -m ${module_id} sh -lc", kickstart)
@@ -2166,6 +2157,7 @@ class HermesModuleStateTest(unittest.TestCase):
                     "SMTP_PASSWORD",
                 },
             )
+            self.assertEqual(authproxy_env["BASE_VIRTUALHOST"], "agents.example.org")
             self.assertEqual(authproxy_env["USER_DOMAIN"], "example.org")
             self.assertEqual(authproxy_env["LDAP_HOST"], "10.0.2.2")
             self.assertEqual(authproxy_secrets["LDAP_BIND_DN"], "cn=ldapservice,dc=example,dc=org")

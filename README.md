@@ -152,7 +152,9 @@ Build the module image, auth proxy image, Hermes wrapper image, and socket relay
 bash build-images.sh
 ```
 
-The Hermes wrapper image is built from `docker.io/nousresearch/hermes-agent:v2026.9.24` (`Hermes Agent v0.21.5`). The wrapper no longer patches or rebuilds dashboard web sources at startup; it bootstraps the Hermes home and points `HERMES_WEB_DIST` at the bundled upstream `web_dist` when present.
+The Hermes wrapper image is built from `docker.io/nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854`. It keeps the upstream dispatcher, s6 services, and PATH, including the `hermes` privilege-dropping shim. The dashboard is prebuilt upstream; the wrapper only installs the NethServer favicon into that bundle.
+
+The wrapper installs `pytesseract==0.3.13` and `pdf2image==1.17.1` into Hermes's Python environment, with Tesseract and Poppler for OCR and PDF conversion. It keeps Hermes v0.23.5's declared versions of `ddgs`, `edge-tts`, and `lark-oapi`. It also includes Qwen Code 0.29.0 and uses Hermes's bundled `browser_exec` with managed Chromium.
 
 The script uses:
 
@@ -303,7 +305,7 @@ yarn install
 yarn build
 ```
 
-The UI builds with Vue CLI 5 (webpack 5) on current Node LTS releases; no `NODE_OPTIONS` workaround is needed. Run the UI unit tests with `yarn test:unit`.
+The NS8 UI library and Carbon integration require Vue 2.7. The UI uses `@carbon/vue` 2.45.1, Carbon Components 10.59.2, and Carbon Icons 10.141.0, which fixes Vue 2.7 icon rendering. Vue CLI 5's ESLint plugin requires ESLint 7 or 8, so the UI uses ESLint 8.57.1 and Babel ESLint parser 7. The project uses the eslintrc configuration supported by `@vue/eslint-config-prettier` 9. Build with Node 26 LTS, Corepack 0.36.0, and Yarn 4.19.0. Run the UI unit tests with `yarn test:unit`.
 
 ## Testing
 

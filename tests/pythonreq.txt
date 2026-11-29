@@ -1,9 +1,9 @@
 # Robot Framework runner dependencies, installed by the shared QEMU test script.
 # Pinned to current releases.
-robotframework==7.4.2
+robotframework==7.5.1
 robotframework-sshlibrary==3.8.0
-paramiko==5.0.0
-cryptography==50.0.1
+paramiko==5.1.0
+cryptography==50.0.2
 bcrypt==5.0.0
 pynacl==1.6.2
-scp==0.16.1
+scp==0.16.2

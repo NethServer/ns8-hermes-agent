@@ -23,20 +23,20 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      # The lockfile is Yarn Berry (v4); the version is pinned by the
-      # "packageManager" field in ui/package.json and activated by Corepack.
-      # Enable it before setup-node asks Yarn for its cache directory.
-      - name: Enable Corepack
-        run: npm install -g corepack@${COREPACK_VERSION} && corepack enable
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.1.0
         with:
-          node-version: "24"
-          cache: "yarn"
-          cache-dependency-path: "ui/yarn.lock"
+          node-version: "26.13.1"
+
+      - name: Install and enable Corepack
+        run: npm install -g corepack@${COREPACK_VERSION} && corepack enable
+
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.yarn/berry/cache
+          key: "yarn-${{ runner.os }}-${{ hashFiles('ui/yarn.lock') }}"
 
       - name: Check Node and Yarn versions
         run: |
