@@ -33,10 +33,11 @@ RUN /command/s6-setuidgid hermes "$HERMES_PYTHON" -c \
 RUN npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0 \
     && npm cache clean --force
 
-# The upstream runtime omits pnpm, but Doctor checks its managed package store.
-RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_package; ensure("pnpm", explicit=True); Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' \
+# Stage the upstream pin in the image store so the /opt/data mount cannot hide it.
+RUN python3 -c 'from pm import current_target, prepare_tools; from pm.paths import store_root; prepare_tools(["pnpm"], out=store_root(), target=current_target())' \
+    && python3 -c 'from pathlib import Path; from pm import installed_package; Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' \
     && chmod 0644 "$HERMES_RUNTIME_DIR/facts.json" \
-    && test "$(/command/s6-setuidgid hermes pnpm --version)" = "$(node -p 'require("./pm/lock.json").packages.pnpm.version')" \
-    && /command/s6-setuidgid hermes python3 -c 'from pm.install import drift; assert "pnpm" not in drift(include_venv=False)'
+    && test "$(/command/s6-setuidgid hermes env HOME=/opt/data pnpm --version)" = "$(node -p 'require("./pm/lock.json").packages.pnpm.version')" \
+    && /command/s6-setuidgid hermes env HOME=/opt/data python3 -c 'from pm import drift; assert "pnpm" not in drift(include_venv=False)'
 
 COPY --chmod=0644 favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico
