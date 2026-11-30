@@ -34,7 +34,9 @@ RUN npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0 \
     && npm cache clean --force
 
 # Stage the upstream pin in the image store so the /opt/data mount cannot hide it.
-RUN python3 -c 'from pm import current_target, prepare_tools; from pm.paths import store_root; prepare_tools(["pnpm"], out=store_root(), target=current_target())' \
+RUN build_home="$(mktemp -d)" \
+    && HOME="$build_home" HERMES_HOME="$build_home" python3 -c 'from pm import current_target, prepare_tools; from pm.paths import store_root; prepare_tools(["pnpm"], out=store_root(), target=current_target())' \
+    && rm -rf "$build_home" \
     && python3 -c 'from pathlib import Path; from pm import installed_package; Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' \
     && chmod 0644 "$HERMES_RUNTIME_DIR/facts.json" \
     && test "$(/command/s6-setuidgid hermes env HOME=/opt/data pnpm --version)" = "$(node -p 'require("./pm/lock.json").packages.pnpm.version')" \
