@@ -154,7 +154,7 @@ bash build-images.sh
 
 The Hermes wrapper image is built from `docker.io/nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854`. It keeps the upstream dispatcher, s6 services, and PATH, including the `hermes` privilege-dropping shim. The dashboard is prebuilt upstream; the wrapper only installs the NethServer favicon into that bundle.
 
-The wrapper installs `pytesseract==0.3.13` and `pdf2image==1.17.1` into Hermes's Python environment, with Tesseract and Poppler for OCR and PDF conversion. It keeps Hermes v0.23.5's declared versions of `ddgs`, `edge-tts`, and `lark-oapi`. It also includes Qwen Code 0.29.0 and uses Hermes's bundled `browser_exec` with managed Chromium.
+The wrapper installs `pytesseract==0.3.13` and `pdf2image==1.17.1` into Hermes's Python environment, with Tesseract and Poppler for OCR and PDF conversion. It adds both Python packages to Hermes's dependency lockfile so they remain available when Hermes rebuilds the environment to enable an extra. It keeps Hermes v0.23.5's declared versions of `ddgs`, `edge-tts`, and `lark-oapi`. It also includes Qwen Code 0.29.0 and uses Hermes's bundled `browser_exec` with managed Chromium.
 
 The script uses:
 

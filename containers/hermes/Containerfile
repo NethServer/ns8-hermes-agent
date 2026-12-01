@@ -33,6 +33,25 @@ RUN /command/s6-setuidgid hermes "$HERMES_PYTHON" -c \
 RUN npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0 \
     && npm cache clean --force
 
+# Hermes replaces the baked venv when an operator enables an extra. Extend the
+# project's frozen dependency graph and retain the base image's selected extras.
+RUN --mount=type=bind,source=ocr-dependencies.patch,target=/tmp/ocr-dependencies.patch \
+    git apply /tmp/ocr-dependencies.patch && "$HERMES_PYTHON" - <<'PYTHON'
+from importlib.metadata import version
+from pathlib import Path
+import tomllib
+
+from pm.build_env import _record_selection
+from pm.lock import Facts
+from pm.paths import facts_path
+
+project = Path("/opt/hermes")
+requirements = tomllib.loads((project / "pyproject.toml").read_text())["project"]["dependencies"]
+for name in ("pdf2image", "pytesseract"):
+    assert f"{name}=={version(name)}" in requirements, f"{name} differs from the managed pin"
+_record_selection(project, Facts(facts_path()).get("venv")["extras"])
+PYTHON
+
 # Stage the upstream pin in the image store so the /opt/data mount cannot hide it.
 RUN build_home="$(mktemp -d)" \
     && HOME="$build_home" HERMES_HOME="$build_home" python3 -c 'from pm import current_target, prepare_tools; from pm.paths import store_root; prepare_tools(["pnpm"], out=store_root(), target=current_target())' \
