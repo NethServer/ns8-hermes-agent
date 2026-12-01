@@ -121,6 +121,7 @@ The user units own long-running container lifecycle through `systemctl --user`, 
 - `containers/auth/authproxy.py`: FastAPI auth proxy that authenticates the shared virtualhost against LDAP, issues a host-wide session cookie, preserves the dashboard upstream `Authorization` header, replaces any inbound `X-Hermes-Authenticated-User` value with a trusted value derived from the authenticated session username, logs auth attempts and outcomes to stdout, and proxies authenticated sessions to the assigned dashboard upstream from `authproxy/agents.json`, including `upstream_socket` records.
 - `containers/hermes/Containerfile`: Hermes wrapper image pinned to `docker.io/nousresearch/hermes-agent:v0.23.5@sha256:bc79a80fc9cb97521f4380c5d5b2ad88e2469e50fc1d5027339bbb42cc206854`. It preserves the upstream dispatcher, s6-overlay, and PATH, adds pinned runtime tools into Hermes's Python environment, and overlays the favicon on the prebuilt dashboard. Built with `containers/hermes` as its own context.
 - `containers/hermes/favicon.ico`: NethServer favicon installed over the upstream dashboard icons at build time.
+- `containers/hermes/ocr-dependencies.patch`: pins the wrapper's OCR and PDF packages in Hermes's managed Python dependencies.
 - `containers/socket/Containerfile`: minimal Alpine-based socket relay image that runs `socat` for the per-agent dashboard sidecar.
 
 ## `ui/`
@@ -144,6 +145,7 @@ The embedded admin UI uses Vue 2.7 on Vue CLI 5 (webpack 5), ESLint 8 and Pretti
 - `__init__.robot`: Robot Framework initialization file.
 - `kickstart.robot`: end-to-end module lifecycle checks.
 - `pythonreq.txt`: Python dependencies for the test runner.
+- `smoke-hermes-ocr.sh`: checks that the OCR and PDF packages remain importable after enabling a Hermes extra in a disposable image.
 - `test_runtime_validation.py`: focused unit tests for state helpers, configure-time seeding, route wiring, named-volume lifecycle, and the combined per-agent Hermes runtime contract.
 
 ## Standard NS8 Data Flow
