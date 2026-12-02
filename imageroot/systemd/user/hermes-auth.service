@@ -1,13 +1,12 @@
 [Unit]
-Description=Hermes shared auth proxy
-# ExecStartPre regenerates auth files through ldapproxy/Redis; tolerate a slow
-# boot instead of tripping systemd's default 5-failures-in-10s start limit.
+Description=Hermes OIDC dashboard gateway
+ConditionPathExists=%S/state/gateway/gateway.conf
 StartLimitIntervalSec=0
 
 [Service]
 Environment=PODMAN_SYSTEMD_UNIT=%n
 EnvironmentFile=-%S/state/environment
-EnvironmentFile=-%S/state/authproxy.env
+EnvironmentFile=%S/state/gateway/network.env
 WorkingDirectory=%S/state
 Restart=on-failure
 RestartSec=10
@@ -15,7 +14,6 @@ KillMode=none
 Type=notify
 NotifyAccess=all
 ExecStartPre=/usr/bin/install -d -m 0770 %S/state/dashboard-sockets
-ExecStartPre=/usr/local/bin/runagent sync-agent-runtime
 ExecStartPre=-/usr/bin/podman rm --force hermes-auth
 ExecStart=runagent /usr/bin/podman run \
 		--name hermes-auth \
@@ -25,15 +23,13 @@ ExecStart=runagent /usr/bin/podman run \
 		--cgroups=no-conmon \
 		--network=slirp4netns:allow_host_loopback=true \
 		--publish 127.0.0.1:${TCP_PORT}:9119 \
-		--env-file %S/state/authproxy.env \
-		--env-file %S/state/authproxy_secrets.env \
-		--env AUTH_PROXY_PORT=9119 \
-		--env AUTH_PROXY_AGENT_REGISTRY=/app/authproxy/agents.json \
-		--volume %S/state/authproxy:/app/authproxy:ro,z \
-		--volume %S/state/dashboard-sockets:/sockets:z \
+		--userns=keep-id:uid=33,gid=33 \
+		$GATEWAY_HOST_OPTION \
+		--volume %S/state/gateway/gateway.conf:/etc/hermes/gateway.conf:ro,Z \
+		--volume %S/state/gateway/ca.pem:/etc/ssl/certs/ca-certificates.crt:ro,Z \
+		--volume %S/state/dashboard-sockets:/sockets:ro,z \
 		--tz=${TIMEZONE} \
-		${HERMES_AGENT_AUTH_IMAGE} \
-		python /app/authproxy.py
+		${HERMES_AGENT_AUTH_IMAGE}
 ExecStop=/usr/bin/podman stop --ignore --time 10 hermes-auth
 ExecStopPost=-/usr/bin/podman rm --force hermes-auth
 TimeoutStopSec=70

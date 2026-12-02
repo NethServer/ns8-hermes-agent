@@ -1,15 +1,19 @@
 *** Settings ***
 Library    Collections
 Library    SSHLibrary
+Suite Teardown    Clean Dashboard Fixtures
 
 *** Variables ***
+${SCENARIO}          install
 ${TRAEFIK_ID}        traefik1
 ${LDAP_IMAGE}        openldap
 ${USER_DOMAIN}       hermes.test
 ${DASHBOARD_HOST}    agents.example.test
 ${ALLOWED_USER}      alice
 ${USER_PASSWORD}     Nethesis,1234
-${COOKIE_JAR}        /tmp/hermes-agent-test-cookies
+${fixture_dir}       ${NONE}
+${IDP_IMAGE}         idp
+${IDP_HOST}          idp.agents.example.test
 ${ADMIN_USER}        admin
 ${ADMIN_PASSWORD}    Nethesis,1234
 
@@ -48,7 +52,7 @@ Wait Until Agent Runtime Is Settled
     ...    for attempt in $(seq 1 60); do systemctl --user is-active --quiet hermes@${agent_id}.service && systemctl --user is-active --quiet hermes-socket@${agent_id}.service && podman pod exists hermes-pod-${agent_id} && podman container exists hermes-${agent_id} && podman container exists hermes-socket-${agent_id} && podman exec hermes-${agent_id} test -f /opt/data/SOUL.md && podman exec hermes-${agent_id} test -f /opt/data/.env && test -S ${state_dir}/dashboard-sockets/agent-${agent_id}.sock && exit 0; sleep 2; done; systemctl --user status hermes@${agent_id}.service hermes-socket@${agent_id}.service --no-pager; exit 1
     Should Be Equal As Integers    ${rc}    0    agent ${agent_id} runtime did not settle: ${output}
 
-Wait Until Auth Proxy Is Active
+Wait Until OIDC Gateway Is Active
     ${output}    ${rc} =    Run As Module User
     ...    for attempt in $(seq 1 60); do systemctl --user is-active --quiet hermes-auth.service && curl -fs -o /dev/null http://127.0.0.1:${tcp_port}/health && exit 0; sleep 2; done; systemctl --user status hermes-auth.service --no-pager; exit 1
     Should Be Equal As Integers    ${rc}    0    hermes-auth did not become healthy: ${output}
@@ -70,10 +74,27 @@ File Should Not Contain LDAP Keys
     ${count} =    Execute Command    grep -c '^LDAP_' ${path} || true
     Should Be Equal    ${count}    0    ${path} must not expose LDAP settings to the agent
 
+Run Dashboard Fixture
+    [Arguments]    ${verb}    ${extra}=${EMPTY}
+    ${output}    ${error}    ${rc} =    Execute Command
+    ...    printf '%s\n' '${USER_PASSWORD}' | python3 ${fixture_dir}/check.py ${verb} ${fixture_dir} ${module_id} ${DASHBOARD_HOST} ${IDP_HOST} --traefik ${TRAEFIK_ID} --password-stdin ${extra}
+    ...    return_stderr=True    return_rc=True
+    Should Be Equal As Integers    ${rc}    0    Dashboard fixture ${verb} failed: ${error}
+    RETURN    ${output}
+
+Clean Dashboard Fixtures
+    IF    $fixture_dir is not None
+        Run Dashboard Fixture    cleanup
+        Execute Command    rm -rf -- "${fixture_dir}"
+    END
+
 *** Test Cases ***
 Check if hermes-agent is installed correctly
-    ${output}  ${rc} =    Execute Command    add-module ${IMAGE_URL} 1
-    ...    return_rc=True
+    IF    '${SCENARIO}' == 'update'
+        ${output}    ${rc} =    Execute Command    add-module hermes-agent 1    return_rc=True
+    ELSE
+        ${output}    ${rc} =    Execute Command    add-module ${IMAGE_URL} 1    return_rc=True
+    END
     Should Be Equal As Integers    ${rc}    0
     &{output} =    Evaluate    ${output}
     Set Suite Variable    ${module_id}    ${output.module_id}
@@ -93,6 +114,24 @@ Check if install starts with no agent runtime
     Should Be Equal    ${secrets_mode}    700
     ${legacy_secrets} =    Execute Command    test -e ${state_dir}/secrets.env && echo present || echo absent
     Should Be Equal    ${legacy_secrets}    absent
+
+Upgrade a headless configured instance
+    Skip If    '${SCENARIO}' != 'update'    Fresh installation
+    Run Module Action    ${module_id}    configure-module    {"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"start"}]}
+    Wait Until Agent Runtime Is Settled    1
+    ${out}    ${rc} =    Run As Module User    podman exec hermes-1 touch /opt/data/upgrade-fixture
+    Should Be Equal As Integers    ${rc}    0
+    ${before} =    Execute Command    sha256sum ${state_dir}/secrets/1.env
+    ${out}    ${rc} =    Execute Command    api-cli run update-module --data '{"module_url":"${IMAGE_URL}","instances":["${module_id}"],"force":true}'    return_rc=True
+    Should Be Equal As Integers    ${rc}    0    ${out}
+    Wait Until Agent Runtime Is Settled    1
+    ${out}    ${rc} =    Run As Module User    podman exec hermes-1 test -f /opt/data/upgrade-fixture
+    Should Be Equal As Integers    ${rc}    0
+    ${after} =    Execute Command    sha256sum ${state_dir}/secrets/1.env
+    Should Be Equal    ${before}    ${after}
+    ${output} =    Run Module Action    ${module_id}    get-configuration    {}
+    ${config} =    Evaluate    json.loads(r'''${output}''')    json
+    Should Be Equal    ${config['dashboard_status']}    headless
 
 Check if configure with zero agents keeps module idle
     Run Module Action    ${module_id}    configure-module    {"agents":[]}
@@ -170,6 +209,9 @@ Check if a user domain can be provisioned for dashboard login
     Run Module Action    ${ldap_id}    configure-module    {"provision":"new-domain","domain":"${USER_DOMAIN}","admuser":"admin","admpass":"${USER_PASSWORD}"}
     Run Module Action    ${ldap_id}    add-user    {"user":"${ALLOWED_USER}","display_name":"Alice Example","password":"${USER_PASSWORD}","groups":[]}
 
+    Run Module Action    ${ldap_id}    add-user    {"user":"bob","display_name":"Bob Example","password":"${USER_PASSWORD}","groups":[]}
+    Run Module Action    ${ldap_id}    add-user    {"user":"carol","display_name":"Carol Example","password":"${USER_PASSWORD}","groups":[]}
+
     ${domains_output} =    Run Module Action    ${module_id}    list-user-domains    {}
     ${domains} =    Evaluate    [d['name'] for d in json.loads(r'''${domains_output}''')['domains']]    json
     List Should Contain Value    ${domains}    ${USER_DOMAIN}
@@ -177,10 +219,23 @@ Check if a user domain can be provisioned for dashboard login
     ${users} =    Evaluate    [u['user'] for u in json.loads(r'''${users_output}''')['users']]    json
     List Should Contain Value    ${users}    ${ALLOWED_USER}
 
-Check if publishing the dashboard creates the shared route and auth proxy
-    Run Module Action    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"${USER_DOMAIN}","lets_encrypt":false,"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"start","allowed_user":"${ALLOWED_USER}"}]}
+Provision the dashboard IdP and trusted fixture certificate
+    ${output}    ${rc} =    Execute Command    add-module ${IDP_IMAGE} 1    return_rc=True
+    Should Be Equal As Integers    ${rc}    0
+    ${idp_id} =    Evaluate    json.loads($output)['module_id']    json
+    Set Suite Variable    ${idp_id}
+    ${dir} =    Execute Command    mktemp -d /tmp/hermes-fixture.XXXXXXXX
+    Set Suite Variable    ${fixture_dir}    ${dir}
+    Put File    ${CURDIR}/ns8_dashboard_fixture.py    ${fixture_dir}/check.py    mode=0600
+    ${spki} =    Run Dashboard Fixture    install
+    Set Suite Variable    ${spki}
+    Run Module Action    ${idp_id}    configure-module    {"host":"${IDP_HOST}","lets_encrypt":false}
+
+Check if publishing the dashboard creates the shared route and OIDC gateway
+    Run Module Action    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"${USER_DOMAIN}","lets_encrypt":false,"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"start","allowed_user":"${ALLOWED_USER}"},{"id":2,"name":"Second","role":"developer","status":"start","allowed_user":"bob"}]}
     Wait Until Agent Runtime Is Settled    1
-    Wait Until Auth Proxy Is Active
+    Wait Until Agent Runtime Is Settled    2
+    Wait Until OIDC Gateway Is Active
 
     ${output} =    Run Module Action    ${module_id}    get-configuration    {}
     ${config} =    Evaluate    json.loads(r'''${output}''')    json
@@ -194,30 +249,52 @@ Check if publishing the dashboard creates the shared route and auth proxy
     Should Be Equal    ${route['url']}    http://127.0.0.1:${tcp_port}
     Should Be Equal    ${route['lets_encrypt']}    ${False}
 
-    # Auth runtime files exist; LDAP settings stay in the auth proxy files only.
-    ${auth_files_rc} =    Execute Command    test -f ${state_dir}/authproxy.env && test -f ${state_dir}/authproxy_secrets.env && test -f ${state_dir}/authproxy/agents.json
-    ...    return_rc=True    return_stdout=False
-    Should Be Equal As Integers    ${auth_files_rc}    0    auth proxy runtime files are missing
-    ${bind_dn_count} =    Execute Command    grep -c '^LDAP_BIND_DN=' ${state_dir}/authproxy_secrets.env
-    Should Be Equal    ${bind_dn_count}    1
+    ${mode} =    Execute Command    stat -c %a ${state_dir}/gateway/gateway.conf
+    Should Be Equal    ${mode}    600
     File Should Not Contain LDAP Keys    ${state_dir}/agents/1/agent.env
     File Should Not Contain LDAP Keys    ${state_dir}/secrets/1.env
+    Wait Until Keyword Succeeds    120 seconds    3 seconds    Run Dashboard Fixture    verify    --user alice --agent 1 --other 2
+    Run Dashboard Fixture    logout    --user bob --agent 2 --other 1
+    Run Dashboard Fixture    verify    --user carol
+    # From each pod the node gateway is reachable; every raw Hermes port is private.
+    FOR    ${id}    IN    1    2
+        ${output}    ${rc} =    Run As Module User    podman exec hermes-${id} curl -fsS --max-time 5 http://10.0.2.2:${tcp_port}/health
+        Should Be Equal As Integers    ${rc}    0
+        Should Contain    ${output}    ok
+        ${ports}    ${rc} =    Run As Module User    podman port hermes-${id}
+        Should Be Equal As Integers    ${rc}    0
+        Should Be Empty    ${ports}
+    END
 
-    # Login flow through the loopback listener Traefik forwards to.
-    Execute Command    rm -f ${COOKIE_JAR}
-    ${form_status} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' http://127.0.0.1:${tcp_port}/login
-    Should Be Equal    ${form_status}    200
-    ${anonymous_me} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' http://127.0.0.1:${tcp_port}/api/auth/me
-    Should Be Equal    ${anonymous_me}    401
-    ${bad_login} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=wrong-password' --data-urlencode 'next=/' http://127.0.0.1:${tcp_port}/login
-    Should Be Equal    ${bad_login}    401
-    ${good_login} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -c ${COOKIE_JAR} -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=${USER_PASSWORD}' --data-urlencode 'next=/' http://127.0.0.1:${tcp_port}/login
-    Should Be Equal    ${good_login}    303
-    ${me_output} =    Execute Command    curl -s -b ${COOKIE_JAR} http://127.0.0.1:${tcp_port}/api/auth/me
-    ${me} =    Evaluate    json.loads(r'''${me_output}''')    json
-    Should Be Equal    ${me['user_id']}    ${ALLOWED_USER}
-    ${auth_log_count}    ${rc} =    Run As Module User    journalctl --user -u hermes-auth.service --no-pager | grep -c 'event=auth_success' || true
-    Should Not Be Equal    ${auth_log_count}    0
+Owners can open and sign out of their dashboard in a browser
+    [Tags]    ui
+    Import Library    Browser
+    ${args} =    Create List
+    ...    --host-resolver-rules=MAP ${DASHBOARD_HOST} ${NODE_ADDR}, MAP ${IDP_HOST} ${NODE_ADDR}
+    ...    --ignore-certificate-errors-spki-list=${spki}
+    New Browser    chromium    headless=True    args=${args}
+    TRY
+        FOR    ${user}    ${id}    IN    alice    1    bob    2
+            New Context
+            New Page    https://${DASHBOARD_HOST}/
+            Fill Text    css=#username    ${user}
+            Fill Text    css=#password    ${USER_PASSWORD}
+            Click    css=#kc-login
+            Wait For Elements State    css=button[aria-label="Log out"]    visible    timeout=45s
+            Get Url    contains    /hermes-${id}/
+            Click    css=button[aria-label="Log out"]
+            Wait For Elements State    text=Signed out of Hermes    visible
+            Close Context
+        END
+    FINALLY
+        Close Browser
+    END
+
+Reassigning an agent revokes the existing owner's session
+    Run Module Action    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"${USER_DOMAIN}","lets_encrypt":false,"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"start","allowed_user":"carol"},{"id":2,"name":"Second","role":"developer","status":"start","allowed_user":"bob"}]}
+    Wait Until OIDC Gateway Is Active
+    Run Dashboard Fixture    recheck    --user alice --other 1
+    Wait Until Keyword Succeeds    60 seconds    3 seconds    Run Dashboard Fixture    verify    --user carol --agent 1 --other 2
 
 Check if stopped agent disables runtime but keeps files
     Run Module Action    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"${USER_DOMAIN}","lets_encrypt":false,"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"stop","allowed_user":"${ALLOWED_USER}"}]}
@@ -236,8 +313,10 @@ Check if stopped agent disables runtime but keeps files
     Execute Command    test -f ${state_dir}/agents/1/metadata.json && test -f ${state_dir}/agents/1/agent.env && test -f ${state_dir}/secrets/1.env    return_stdout=False
     Agent Home Subdir Should Exist    1
     # A stopped agent has no login target: authentication must be refused.
-    ${stopped_login} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=${USER_PASSWORD}' --data-urlencode 'next=/' http://127.0.0.1:${tcp_port}/login
-    Should Be Equal    ${stopped_login}    401
+    Wait Until OIDC Gateway Is Active
+    # The published gateway stays up while the stopped agent has no socket or backend.
+    ${rc} =    Execute Command    test ! -S ${state_dir}/dashboard-sockets/agent-1.sock    return_rc=True    return_stdout=False
+    Should Be Equal As Integers    ${rc}    0
 
 Check if deleting agent cleans runtime files
     Run Module Action    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"${USER_DOMAIN}","lets_encrypt":false,"agents":[]}
@@ -280,6 +359,9 @@ Check if hermes-agent can be removed cleanly
     Should Not Be Equal As Integers    ${module_home_exists_rc}    0
     ${route_output} =    Run Module Action    ${TRAEFIK_ID}    get-route    {"instance":"${module_id}-hermes-auth"}
     Should Be Equal    ${route_output}    {}
+    ${rc} =    Execute Command    remove-module --no-preserve ${idp_id}
+    ...    return_rc=True  return_stdout=False
+    Should Be Equal As Integers    ${rc}    0
     ${rc} =    Execute Command    remove-module --no-preserve ${ldap_id}
     ...    return_rc=True  return_stdout=False
     Should Be Equal As Integers    ${rc}    0

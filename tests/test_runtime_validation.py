@@ -1,4 +1,3 @@
-import asyncio
 import importlib.util
 import io
 import json
@@ -34,10 +33,10 @@ TEST_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "test.yml"
 RENOVATE_UI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "test-ui-build-renovate.yml"
 KICKSTART_PATH = ROOT / "tests" / "kickstart.robot"
 CREATE_MODULE_ACTION_DIR = ROOT / "imageroot" / "actions" / "create-module"
-CONFIGURE_MODULE_ACTION_DIR = ROOT / "imageroot" / "actions" / "configure-module"
+CONFIGURE_MODULE_ACTION_DIR = ROOT / "imageroot" / "configure" / "steps"
 DESTROY_MODULE_ACTION_DIR = ROOT / "imageroot" / "actions" / "destroy-module"
 RESTORE_MODULE_ACTION_DIR = ROOT / "imageroot" / "actions" / "restore-module"
-UPDATE_MODULE_SCRIPT_DIR = ROOT / "imageroot" / "update-module.d"
+UPDATE_MODULE_SCRIPT_DIR = ROOT / "imageroot" / "upgrade"
 DISCOVER_SMARTHOST_PATH = ROOT / "imageroot" / "bin" / "discover-smarthost"
 MIGRATE_SECRETS_DIR_SCRIPT_PATH = UPDATE_MODULE_SCRIPT_DIR / "20migrate-secrets-dir"
 PERSIST_SHARED_ENV_PATH = CONFIGURE_MODULE_ACTION_DIR / "20persist-shared-env"
@@ -55,7 +54,6 @@ GET_AGENT_RUNTIME_PATH = ROOT / "imageroot" / "actions" / "get-agent-runtime" / 
 SMARTHOST_CHANGED_EVENT_PATH = ROOT / "imageroot" / "events" / "smarthost-changed" / "10reload_services"
 LIST_USER_DOMAINS_PATH = ROOT / "imageroot" / "actions" / "list-user-domains" / "10read"
 LIST_DOMAIN_USERS_PATH = ROOT / "imageroot" / "actions" / "list-domain-users" / "10read"
-AUTHPROXY_PATH = ROOT / "containers" / "auth" / "authproxy.py"
 
 
 def load_module(path, module_name):
@@ -312,1215 +310,6 @@ def run_seed_script(script, data_dir, agent_id, agent_name, agent_role):
             "HERMES_HOME": str(data_dir),
         },
     )
-
-
-@contextmanager
-def mocked_authproxy_dependencies():
-    module_names = [
-        "aiohttp",
-        "fastapi",
-        "fastapi.responses",
-        "httpx",
-        "itsdangerous",
-        "ldap3",
-        "ldap3.core",
-        "ldap3.core.exceptions",
-        "ldap3.utils",
-        "ldap3.utils.conv",
-        "starlette",
-        "starlette.background",
-        "uvicorn",
-    ]
-    original_modules = {name: sys.modules.get(name) for name in module_names}
-
-    fastapi_module = types.ModuleType("fastapi")
-    fastapi_responses_module = types.ModuleType("fastapi.responses")
-    aiohttp_module = types.ModuleType("aiohttp")
-    httpx_module = types.ModuleType("httpx")
-    itsdangerous_module = types.ModuleType("itsdangerous")
-    ldap3_module = types.ModuleType("ldap3")
-    ldap3_core_module = types.ModuleType("ldap3.core")
-    ldap3_core_exceptions_module = types.ModuleType("ldap3.core.exceptions")
-    ldap3_utils_module = types.ModuleType("ldap3.utils")
-    ldap3_utils_conv_module = types.ModuleType("ldap3.utils.conv")
-    uvicorn_module = types.ModuleType("uvicorn")
-
-    class FakeFastAPI:
-        def __init__(self, *args, **kwargs):
-            self.state = types.SimpleNamespace()
-            self.lifespan = kwargs.get("lifespan")
-            self.docs_url = kwargs.get("docs_url")
-            self.redoc_url = kwargs.get("redoc_url")
-            self.openapi_url = kwargs.get("openapi_url")
-
-        def get(self, *_args, **_kwargs):
-            def decorator(function):
-                return function
-
-            return decorator
-
-        def post(self, *_args, **_kwargs):
-            def decorator(function):
-                return function
-
-            return decorator
-
-        def api_route(self, *_args, **_kwargs):
-            def decorator(function):
-                return function
-
-            return decorator
-
-        def websocket(self, *_args, **_kwargs):
-            def decorator(function):
-                return function
-
-            return decorator
-
-        def on_event(self, *_args, **_kwargs):
-            raise AssertionError("authproxy should use FastAPI lifespan instead of on_event")
-
-    class FakeResponse:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-
-        def set_cookie(self, *args, **kwargs):
-            self.cookie_args = args
-            self.cookie_kwargs = kwargs
-
-        def delete_cookie(self, *args, **kwargs):
-            self.delete_cookie_args = args
-            self.delete_cookie_kwargs = kwargs
-
-    class FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-
-        async def request(self, *args, **kwargs):
-            raise NotImplementedError
-
-        async def aclose(self):
-            return None
-
-    class FakeSerializer:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-
-        def dumps(self, payload):
-            return json.dumps(payload)
-
-        def loads(self, payload, max_age=None):
-            del max_age
-            return json.loads(payload)
-
-    class FakeConnection:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            del exc_type, exc, tb
-            return False
-
-    class FakeRequestError(Exception):
-        pass
-
-    class FakeReadError(FakeRequestError):
-        pass
-
-    class FakeAsyncHTTPTransport:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-
-    class FakeAiohttpClientError(Exception):
-        pass
-
-    class FakeUnixConnector:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-            self.path = kwargs.get("path")
-
-    class FakeClientSession:
-        def __init__(self, *args, **kwargs):
-            self.args = args
-            self.kwargs = kwargs
-
-        async def ws_connect(self, *args, **kwargs):
-            raise NotImplementedError
-
-        async def close(self):
-            return None
-
-    class FakeWebSocketDisconnect(Exception):
-        pass
-
-    def escape_filter_chars(value):
-        return value.replace("\\", r"\5c").replace("*", r"\2a").replace("(", r"\28").replace(")", r"\29")
-
-    fastapi_module.FastAPI = FakeFastAPI
-    fastapi_module.Request = object
-    fastapi_module.WebSocket = object
-    fastapi_module.WebSocketDisconnect = FakeWebSocketDisconnect
-    fastapi_responses_module.HTMLResponse = FakeResponse
-    fastapi_responses_module.JSONResponse = FakeResponse
-    fastapi_responses_module.PlainTextResponse = FakeResponse
-    fastapi_responses_module.RedirectResponse = FakeResponse
-    fastapi_responses_module.Response = FakeResponse
-    fastapi_responses_module.StreamingResponse = FakeResponse
-    starlette_module = types.ModuleType("starlette")
-    starlette_background_module = types.ModuleType("starlette.background")
-
-    class FakeBackgroundTask:
-        def __init__(self, func, *args, **kwargs):
-            self.func = func
-            self.args = args
-            self.kwargs = kwargs
-
-    starlette_background_module.BackgroundTask = FakeBackgroundTask
-    aiohttp_module.ClientError = FakeAiohttpClientError
-    aiohttp_module.ClientSession = FakeClientSession
-    aiohttp_module.UnixConnector = FakeUnixConnector
-    aiohttp_module.WSMsgType = types.SimpleNamespace(
-        TEXT="text", BINARY="binary", CLOSE="close", CLOSED="closed", CLOSING="closing", ERROR="error"
-    )
-    httpx_module.AsyncClient = FakeAsyncClient
-    httpx_module.AsyncHTTPTransport = FakeAsyncHTTPTransport
-    httpx_module.RequestError = FakeRequestError
-    httpx_module.ReadError = FakeReadError
-    itsdangerous_module.BadSignature = ValueError
-    itsdangerous_module.BadTimeSignature = ValueError
-    itsdangerous_module.URLSafeTimedSerializer = FakeSerializer
-    ldap3_module.ALL = object()
-    ldap3_module.NONE = object()
-    ldap3_module.Connection = FakeConnection
-    ldap3_module.Server = object
-    ldap3_utils_conv_module.escape_filter_chars = escape_filter_chars
-
-    class FakeLDAPException(Exception):
-        pass
-
-    class FakeLDAPInvalidCredentialsResult(FakeLDAPException):
-        pass
-
-    ldap3_core_exceptions_module.LDAPException = FakeLDAPException
-    ldap3_core_exceptions_module.LDAPInvalidCredentialsResult = FakeLDAPInvalidCredentialsResult
-    uvicorn_module.run = lambda *args, **kwargs: None
-
-    sys.modules["aiohttp"] = aiohttp_module
-    sys.modules["fastapi"] = fastapi_module
-    sys.modules["fastapi.responses"] = fastapi_responses_module
-    sys.modules["httpx"] = httpx_module
-    sys.modules["itsdangerous"] = itsdangerous_module
-    sys.modules["ldap3"] = ldap3_module
-    sys.modules["ldap3.core"] = ldap3_core_module
-    sys.modules["ldap3.core.exceptions"] = ldap3_core_exceptions_module
-    sys.modules["ldap3.utils"] = ldap3_utils_module
-    sys.modules["ldap3.utils.conv"] = ldap3_utils_conv_module
-    sys.modules["starlette"] = starlette_module
-    sys.modules["starlette.background"] = starlette_background_module
-    sys.modules["uvicorn"] = uvicorn_module
-
-    try:
-        yield
-    finally:
-        for name, original_module in original_modules.items():
-            if original_module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = original_module
-
-
-class HermesAuthProxyTest(unittest.TestCase):
-    def load_authproxy(self):
-        module_name = "authproxy_under_test"
-        sys.modules.pop(module_name, None)
-        with mocked_authproxy_dependencies():
-            return load_module(AUTHPROXY_PATH, module_name)
-
-    def runtime_config(self, authproxy, **overrides):
-        agent_record = authproxy.AgentRecord(
-            agent_id=1,
-            agent_name="Agent One",
-            allowed_user="alice",
-            status="start",
-            upstream_url="http://10.0.2.2:20002",
-        )
-        values = {
-            "user_domain": "example.org",
-            "ldap_host": "ldap.example.org",
-            "ldap_port": 389,
-            "ldap_base_dn": "dc=example,dc=org",
-            "ldap_schema": "rfc2307",
-            "ldap_bind_dn": "",
-            "ldap_bind_password": "",
-            "session_secret": "test-secret",
-            "agents_by_id": {1: agent_record},
-            "agents_by_user": {"alice": agent_record},
-        }
-        values.update(overrides)
-        return authproxy.RuntimeConfig(**values)
-
-    def socket_runtime_config(self, authproxy, **overrides):
-        agent_record = authproxy.AgentRecord(
-            agent_id=1,
-            agent_name="Agent One",
-            allowed_user="alice",
-            status="start",
-            upstream_socket="/sockets/agent-1.sock",
-        )
-        values = {
-            "user_domain": "example.org",
-            "ldap_host": "ldap.example.org",
-            "ldap_port": 389,
-            "ldap_base_dn": "dc=example,dc=org",
-            "ldap_schema": "rfc2307",
-            "ldap_bind_dn": "",
-            "ldap_bind_password": "",
-            "session_secret": "test-secret",
-            "agents_by_id": {1: agent_record},
-            "agents_by_user": {"alice": agent_record},
-        }
-        values.update(overrides)
-        return authproxy.RuntimeConfig(**values)
-
-    def make_request(self, client, headers=None, cookies=None, path="/", query="", method="GET", body=b""):
-        class FakeRequest:
-            def __init__(self):
-                self.method = method
-                self.headers = headers or {}
-                self.cookies = cookies or {}
-                self.url = types.SimpleNamespace(path=path, query=query)
-                self.app = types.SimpleNamespace(state=types.SimpleNamespace(client=client))
-                self.client = types.SimpleNamespace(host="198.51.100.42")
-                self._body = body
-
-            async def body(self):
-                return self._body
-
-        return FakeRequest()
-
-    def make_websocket(self, headers=None, cookies=None, path="/api/pty", query="token=test&channel=abc"):
-        class FakeWebSocket:
-            def __init__(self):
-                self.headers = headers or {}
-                self.cookies = cookies or {}
-                self.url = types.SimpleNamespace(path=path, query=query)
-                self.app = types.SimpleNamespace(state=types.SimpleNamespace())
-                self.client = types.SimpleNamespace(host="198.51.100.42")
-                self.accepted = False
-                self.closed = []
-                self.sent_text = []
-                self.sent_bytes = []
-                self._incoming = []
-
-            async def accept(self, subprotocol=None):
-                self.accepted = True
-                self.accepted_subprotocol = subprotocol
-
-            async def close(self, code=1000, reason=None):
-                self.closed.append({"code": code, "reason": reason})
-
-            async def receive(self):
-                if self._incoming:
-                    return self._incoming.pop(0)
-                return {"type": "websocket.disconnect"}
-
-            async def send_text(self, value):
-                self.sent_text.append(value)
-
-            async def send_bytes(self, value):
-                self.sent_bytes.append(value)
-
-        return FakeWebSocket()
-
-    def test_authproxy_uses_fastapi_lifespan(self):
-        authproxy = self.load_authproxy()
-
-        self.assertIsNotNone(authproxy.app.lifespan)
-
-    def test_authproxy_disables_builtin_docs_so_slash_docs_is_proxied(self):
-        authproxy = self.load_authproxy()
-
-        self.assertIsNone(authproxy.app.docs_url, "built-in /docs must be disabled so requests are proxied to hermes")
-        self.assertIsNone(authproxy.app.redoc_url, "built-in /redoc must be disabled")
-        self.assertIsNone(authproxy.app.openapi_url, "built-in /openapi.json must be disabled")
-
-    def test_user_search_filter_uses_schema_safe_attributes(self):
-        authproxy = self.load_authproxy()
-
-        self.assertEqual(
-            authproxy.user_search_filter("alice", "rfc2307"),
-            "(|(uid=alice)(cn=alice)(mail=alice))",
-        )
-        self.assertEqual(
-            authproxy.user_search_filter("alice", "ad"),
-            "(|(sAMAccountName=alice)(userPrincipalName=alice)(uid=alice))",
-        )
-
-    def test_user_search_filter_escapes_special_characters(self):
-        authproxy = self.load_authproxy()
-
-        self.assertEqual(
-            authproxy.user_search_filter("ali*(ce)", "rfc2307"),
-            "(|(uid=ali\\2a\\28ce\\29)(cn=ali\\2a\\28ce\\29)(mail=ali\\2a\\28ce\\29))",
-        )
-
-    def test_authenticate_credentials_returns_false_for_invalid_credentials(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        with (
-            mock.patch.object(authproxy, "lookup_user_dn", return_value="uid=alice,dc=example,dc=org"),
-            mock.patch.object(authproxy, "ldap_server", return_value=object()),
-            mock.patch.object(
-                authproxy,
-                "Connection",
-                side_effect=authproxy.LDAPInvalidCredentialsResult("invalid credentials"),
-            ) as connection,
-        ):
-            authenticated = authproxy.authenticate_credentials("alice", "wrong", config)
-
-        self.assertFalse(authenticated)
-        self.assertTrue(connection.call_args.kwargs["raise_exceptions"])
-
-    def test_authenticate_credentials_propagates_ldap_transport_errors(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        with (
-            mock.patch.object(authproxy, "lookup_user_dn", return_value="uid=alice,dc=example,dc=org"),
-            mock.patch.object(authproxy, "ldap_server", return_value=object()),
-            mock.patch.object(authproxy, "Connection", side_effect=authproxy.LDAPException("connection refused")),
-            self.assertRaises(authproxy.LDAPException),
-        ):
-            authproxy.authenticate_credentials("alice", "secret", config)
-
-    def test_proxy_logs_successful_form_authentication(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamClient:
-            async def request(self, *args, **kwargs):
-                raise AssertionError("login should not proxy to upstream")
-
-        request = self.make_request(
-            FakeUpstreamClient(),
-            headers={"content-type": "application/x-www-form-urlencoded", "x-forwarded-proto": "https"},
-            path="/login",
-            method="POST",
-            body=b"username=alice&password=secret&next=%2Ffoo",
-        )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "authenticate_credentials",
-                return_value=True,
-            ),
-            mock.patch.object(authproxy.LOGGER, "info") as log_info,
-        ):
-            response = asyncio.run(authproxy.proxy("", request))
-
-        self.assertEqual(response.kwargs["status_code"], 303)
-        self.assertEqual(response.args[0], "/foo")
-        self.assertEqual(response.cookie_kwargs["path"], "/")
-        self.assertTrue(response.cookie_kwargs["secure"])
-        logged_messages = [call.args[0] for call in log_info.call_args_list]
-        self.assertEqual(len(logged_messages), 2)
-        self.assertIn("event=auth_attempt", logged_messages[0])
-        self.assertIn("auth_method=form", logged_messages[0])
-        self.assertIn("user=alice", logged_messages[0])
-        self.assertIn("event=auth_success", logged_messages[1])
-        self.assertIn("auth_method=form", logged_messages[1])
-        self.assertIn("user=alice", logged_messages[1])
-
-    def test_proxy_logs_failed_authentication(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamClient:
-            async def request(self, *args, **kwargs):
-                raise AssertionError("upstream should not be called when auth fails")
-
-        request = self.make_request(
-            FakeUpstreamClient(),
-            headers={"content-type": "application/x-www-form-urlencoded"},
-            path="/hermes-1",
-            method="POST",
-            body=b"username=alice&password=wrong&next=%2F",
-        )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "authenticate_credentials",
-                return_value=False,
-            ),
-            mock.patch.object(authproxy.LOGGER, "info") as log_info,
-        ):
-            response = asyncio.run(authproxy.proxy("", request))
-
-        self.assertEqual(response.kwargs["status_code"], 401)
-        logged_messages = [call.args[0] for call in log_info.call_args_list]
-        self.assertEqual(len(logged_messages), 2)
-        self.assertIn("event=auth_attempt", logged_messages[0])
-        self.assertIn("event=auth_failed", logged_messages[1])
-        self.assertIn("detail=invalid_credentials_or_assignment", logged_messages[1])
-
-    def test_login_throttle_blocks_after_max_failures_and_recovers(self):
-        authproxy = self.load_authproxy()
-        now = [1000.0]
-        throttle = authproxy.LoginThrottle(max_failures=3, window_seconds=60, clock=lambda: now[0])
-        keys = ["ip:198.51.100.42", "user:alice"]
-
-        self.assertEqual(throttle.retry_after(keys), 0)
-        for _ in range(3):
-            throttle.record_failure(keys)
-        self.assertGreater(throttle.retry_after(keys), 0)
-        self.assertGreater(throttle.retry_after(["user:alice"]), 0, "per-user bucket must also lock")
-        self.assertEqual(throttle.retry_after(["ip:203.0.113.9"]), 0, "other clients are unaffected")
-
-        now[0] += 61
-        self.assertEqual(throttle.retry_after(keys), 0, "failures age out of the window")
-
-        throttle.record_failure(keys)
-        throttle.clear(keys)
-        self.assertEqual(throttle.retry_after(keys), 0)
-
-    def test_proxy_rate_limits_repeated_failed_logins_before_ldap(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-        authproxy.LOGIN_THROTTLE = authproxy.LoginThrottle(max_failures=2, window_seconds=60)
-
-        class FakeUpstreamClient:
-            async def request(self, *args, **kwargs):
-                raise AssertionError("upstream should not be called when auth fails")
-
-        def make_login_request():
-            return self.make_request(
-                FakeUpstreamClient(),
-                headers={"content-type": "application/x-www-form-urlencoded"},
-                path="/login",
-                method="POST",
-                body=b"username=alice&password=wrong&next=%2F",
-            )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "authenticate_credentials",
-                return_value=False,
-            ) as authenticate,
-            mock.patch.object(authproxy.LOGGER, "info") as log_info,
-        ):
-            first = asyncio.run(authproxy.proxy("", make_login_request()))
-            second = asyncio.run(authproxy.proxy("", make_login_request()))
-            third = asyncio.run(authproxy.proxy("", make_login_request()))
-
-        self.assertEqual(first.kwargs["status_code"], 401)
-        self.assertEqual(second.kwargs["status_code"], 401)
-        self.assertEqual(third.kwargs["status_code"], 429)
-        self.assertIn("Retry-After", third.kwargs["headers"])
-        self.assertEqual(authenticate.call_count, 2, "the throttled attempt must not reach LDAP")
-        logged_messages = [call.args[0] for call in log_info.call_args_list]
-        self.assertIn("detail=rate_limited", logged_messages[-1])
-        self.assertIn("user=alice", logged_messages[-1])
-
-    def test_proxy_verifies_password_even_for_unassigned_users(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamClient:
-            async def request(self, *args, **kwargs):
-                raise AssertionError("upstream should not be called when auth fails")
-
-        request = self.make_request(
-            FakeUpstreamClient(),
-            headers={"content-type": "application/x-www-form-urlencoded"},
-            path="/login",
-            method="POST",
-            body=b"username=mallory&password=guess&next=%2F",
-        )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "authenticate_credentials",
-                return_value=True,
-            ) as authenticate,
-            mock.patch.object(authproxy.LOGGER, "info"),
-        ):
-            response = asyncio.run(authproxy.proxy("", request))
-
-        self.assertEqual(response.kwargs["status_code"], 401)
-        authenticate.assert_called_once()
-
-    def test_normalize_next_path_only_allows_same_origin_paths(self):
-        authproxy = self.load_authproxy()
-        cases = {
-            "/dashboard?tab=1": "/dashboard?tab=1",
-            "dashboard": "/dashboard",
-            "": "/",
-            None: "/",
-            "//evil.example/x": "/",
-            "/\\evil.example": "/",
-            "/\\\\evil.example": "/",
-            "https://evil.example/": "/",
-            "javascript:alert(1)": "/",
-            "/ok\r\nSet-Cookie: x=y": "/",
-            "/login": "/",
-            "/logout": "/",
-            "/hermes-3/": "/",
-        }
-        for candidate, expected in cases.items():
-            with self.subTest(candidate=candidate):
-                self.assertEqual(authproxy.normalize_next_path(candidate), expected)
-
-    def test_proxy_reports_ldap_outage_as_503_not_wrong_password(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamClient:
-            async def request(self, *args, **kwargs):
-                raise AssertionError("upstream should not be called")
-
-        request = self.make_request(
-            FakeUpstreamClient(),
-            headers={"content-type": "application/x-www-form-urlencoded"},
-            path="/login",
-            method="POST",
-            body=b"username=alice&password=secret&next=%2F",
-        )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "authenticate_credentials",
-                side_effect=authproxy.LDAPException("connection refused"),
-            ),
-            mock.patch.object(authproxy.LOGGER, "info") as log_info,
-        ):
-            response = asyncio.run(authproxy.proxy("", request))
-
-        self.assertEqual(response.kwargs["status_code"], 503)
-        self.assertIn("Retry-After", response.kwargs["headers"])
-        self.assertIn("detail=ldap_unavailable", log_info.call_args_list[-1].args[0])
-        # An outage must not count against the user's login throttle.
-        self.assertEqual(authproxy.LOGIN_THROTTLE.retry_after(["user:alice"]), 0)
-
-    def test_run_server_trusts_forwarded_headers_from_traefik(self):
-        authproxy = self.load_authproxy()
-
-        with (
-            mock.patch.object(authproxy.uvicorn, "run") as uvicorn_run,
-            mock.patch.dict(os.environ, {"AUTH_PROXY_PORT": "9119"}, clear=False),
-        ):
-            authproxy.run_server()
-
-        uvicorn_run.assert_called_once()
-        self.assertTrue(uvicorn_run.call_args.kwargs["proxy_headers"])
-        self.assertEqual(uvicorn_run.call_args.kwargs["forwarded_allow_ips"], "*")
-        self.assertEqual(uvicorn_run.call_args.kwargs["port"], 9119)
-
-    def test_proxy_returns_502_when_upstream_read_fails(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamClient:
-            def build_request(self, *args, **kwargs):
-                return types.SimpleNamespace(args=args, kwargs=kwargs)
-
-            async def send(self, upstream_request, stream=False):
-                del upstream_request, stream
-                raise authproxy.httpx.ReadError("connection reset by peer")
-
-        request = self.make_request(
-            FakeUpstreamClient(),
-            headers={"x-forwarded-proto": "https"},
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                )
-            },
-            path="/",
-            method="GET",
-        )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(authproxy.LOGGER, "info") as log_info,
-        ):
-            response = asyncio.run(authproxy.proxy("", request))
-
-        self.assertEqual(response.kwargs["status_code"], 502)
-        self.assertEqual(response.args[0], "Assigned dashboard is temporarily unavailable.")
-        logged_messages = [call.args[0] for call in log_info.call_args_list]
-        self.assertEqual(len(logged_messages), 2)
-        self.assertIn("event=auth_success", logged_messages[0])
-        self.assertIn("event=proxy_failed", logged_messages[1])
-        self.assertIn("agent_id=1", logged_messages[1])
-        self.assertIn("detail=FakeReadError:connection reset by peer", logged_messages[1])
-
-    def test_proxy_logs_received_and_forwarded_requests_when_debug_enabled(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamResponse:
-            def __init__(self):
-                self.status_code = 200
-                self.headers = {}
-
-            async def aiter_raw(self):
-                yield b"ok"
-
-            async def aclose(self):
-                return None
-
-        class FakeUpstreamClient:
-            def build_request(self, *args, **kwargs):
-                return types.SimpleNamespace(args=args, kwargs=kwargs)
-
-            async def send(self, upstream_request, stream=False):
-                del upstream_request, stream
-                return FakeUpstreamResponse()
-
-        request = self.make_request(
-            FakeUpstreamClient(),
-            headers={"x-forwarded-proto": "https"},
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                )
-            },
-            path="/api/status",
-            query="verbose=1",
-            method="GET",
-        )
-
-        with (
-            mock.patch.dict(os.environ, {"DEBUG": "1"}, clear=False),
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(authproxy.LOGGER, "info") as log_info,
-        ):
-            response = asyncio.run(authproxy.proxy("api/status", request))
-
-        self.assertEqual(response.kwargs["status_code"], 200)
-        logged_messages = [call.args[0] for call in log_info.call_args_list]
-        self.assertEqual(len(logged_messages), 3)
-        self.assertIn("event=request_received", logged_messages[0])
-        self.assertIn("path=/api/status", logged_messages[0])
-        self.assertIn("event=auth_success", logged_messages[1])
-        self.assertIn("event=proxy_forward", logged_messages[2])
-        self.assertIn("agent_id=1", logged_messages[2])
-        self.assertIn("detail=upstream_url=http://10.0.2.2:20002/api/status?verbose=1", logged_messages[2])
-
-    def test_websocket_upstream_headers_strip_browser_handshake_and_session_cookie(self):
-        authproxy = self.load_authproxy()
-        websocket = self.make_websocket(
-            headers={
-                "host": "hermes.example.org",
-                "origin": "https://hermes.example.org",
-                "connection": "Upgrade",
-                "upgrade": "websocket",
-                "sec-websocket-key": "abc",
-                "sec-websocket-version": "13",
-                "authorization": "Bearer dashboard-token",
-                "x-forwarded-proto": "https",
-            },
-            cookies={
-                authproxy.SESSION_COOKIE: "session-cookie",
-                "other": "keep-me",
-            },
-        )
-
-        headers = authproxy.upstream_websocket_headers(websocket, authenticated_username="alice")
-
-        self.assertNotIn("origin", {name.lower() for name in headers})
-        self.assertNotIn("sec-websocket-key", {name.lower() for name in headers})
-        self.assertNotIn("authorization", {name.lower() for name in headers})
-        self.assertNotIn(authproxy.SESSION_COOKIE, headers.get("Cookie", ""))
-        self.assertIn("other=keep-me", headers["Cookie"])
-        self.assertEqual(headers[authproxy.AUTHENTICATED_USER_HEADER], "alice")
-        self.assertEqual(headers["Host"], "127.0.0.1:9120")
-
-    def test_websocket_upstream_url_converts_http_origin_to_ws(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-        websocket = self.make_websocket(path="/api/events", query="channel=abc")
-
-        self.assertEqual(
-            authproxy.websocket_upstream_url(config.agents_by_id[1], websocket),
-            "ws://10.0.2.2:20002/api/events?channel=abc",
-        )
-
-    def test_websocket_proxy_rejects_missing_session(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-        websocket = self.make_websocket()
-
-        with mock.patch.object(authproxy, "load_config", return_value=config):
-            asyncio.run(authproxy.proxy_websocket("api/pty", websocket))
-
-        self.assertEqual(websocket.closed[0]["code"], 4401)
-
-    def test_websocket_proxy_tears_down_when_client_disconnects_while_upstream_idle(self):
-        authproxy = self.load_authproxy()
-        config = self.socket_runtime_config(authproxy)
-
-        class IdleUpstreamWebSocket:
-            def __init__(self):
-                self.close_code = 1000
-                self.closed = False
-                self.never_yield = asyncio.Event()
-
-            async def send_str(self, value):
-                raise AssertionError("client disconnect should not send upstream data")
-
-            async def send_bytes(self, value):
-                raise AssertionError("client disconnect should not send upstream data")
-
-            async def close(self):
-                self.closed = True
-
-            def __aiter__(self):
-                async def iterator():
-                    await self.never_yield.wait()
-                    if False:
-                        yield None
-
-                return iterator()
-
-        class FakeWsClient:
-            def __init__(self):
-                self.upstream_ws = IdleUpstreamWebSocket()
-
-            async def ws_connect(self, *args, **kwargs):
-                return self.upstream_ws
-
-        fake_ws_client = FakeWsClient()
-        websocket = self.make_websocket(
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                )
-            }
-        )
-        websocket._incoming = [{"type": "websocket.disconnect"}]
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "upstream_websocket_client_for_agent",
-                return_value=fake_ws_client,
-            ),
-        ):
-            asyncio.run(asyncio.wait_for(authproxy.proxy_websocket("api/pty", websocket), timeout=0.1))
-
-        self.assertTrue(websocket.accepted)
-        self.assertTrue(fake_ws_client.upstream_ws.closed)
-
-    def test_websocket_proxy_tears_down_when_upstream_closes_while_client_idle(self):
-        authproxy = self.load_authproxy()
-        config = self.socket_runtime_config(authproxy)
-
-        class ClosingUpstreamWebSocket:
-            def __init__(self):
-                self.close_code = 1001
-                self.closed = False
-
-            async def send_str(self, value):
-                raise AssertionError("idle client should not send upstream data")
-
-            async def send_bytes(self, value):
-                raise AssertionError("idle client should not send upstream data")
-
-            async def close(self):
-                self.closed = True
-
-            def __aiter__(self):
-                async def iterator():
-                    if False:
-                        yield None
-
-                return iterator()
-
-        class FakeWsClient:
-            def __init__(self):
-                self.upstream_ws = ClosingUpstreamWebSocket()
-
-            async def ws_connect(self, *args, **kwargs):
-                return self.upstream_ws
-
-        fake_ws_client = FakeWsClient()
-        websocket = self.make_websocket(
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                )
-            }
-        )
-        client_receive_blocked = asyncio.Event()
-
-        async def receive_forever():
-            await client_receive_blocked.wait()
-            return {"type": "websocket.disconnect"}
-
-        websocket.receive = receive_forever
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "upstream_websocket_client_for_agent",
-                return_value=fake_ws_client,
-            ),
-        ):
-            asyncio.run(asyncio.wait_for(authproxy.proxy_websocket("api/events", websocket), timeout=0.1))
-
-        self.assertTrue(websocket.accepted)
-        self.assertEqual(websocket.closed[0]["code"], 1001)
-        self.assertTrue(fake_ws_client.upstream_ws.closed)
-
-    def test_websocket_proxy_rejects_reserved_paths(self):
-        authproxy = self.load_authproxy()
-        config = self.socket_runtime_config(authproxy)
-        session_cookie = json.dumps(
-            {
-                "allowed_user": "alice",
-                "user_domain": config.user_domain,
-                "agent_id": 1,
-            }
-        )
-
-        for path in [authproxy.LOGIN_PATH, authproxy.LOGOUT_PATH, "/health", "/hermes-1"]:
-            websocket = self.make_websocket(path=path, cookies={authproxy.SESSION_COOKIE: session_cookie})
-
-            with mock.patch.object(authproxy, "load_config", return_value=config):
-                asyncio.run(authproxy.proxy_websocket(path.lstrip("/"), websocket))
-
-            self.assertEqual(websocket.closed[0]["code"], 4404)
-
-    def test_websocket_proxy_uses_unix_socket_upstream_when_configured(self):
-        authproxy = self.load_authproxy()
-        config = self.socket_runtime_config(authproxy)
-
-        class FakeUpstreamWebSocket:
-            def __init__(self):
-                self.close_code = 1000
-                self.protocol = "chat.v2"
-                self.sent_text = []
-                self.sent_bytes = []
-                self._messages = [types.SimpleNamespace(type=authproxy.aiohttp.WSMsgType.TEXT, data="upstream-ready")]
-
-            async def send_str(self, value):
-                self.sent_text.append(value)
-
-            async def send_bytes(self, value):
-                self.sent_bytes.append(value)
-
-            async def close(self):
-                self.close_code = self.close_code or 1000
-
-            def __aiter__(self):
-                async def iterator():
-                    for message in self._messages:
-                        yield message
-
-                return iterator()
-
-        class FakeWsClient:
-            def __init__(self):
-                self.calls = []
-                self.upstream_ws = FakeUpstreamWebSocket()
-
-            async def ws_connect(self, *args, **kwargs):
-                self.calls.append({"args": args, "kwargs": kwargs})
-                return self.upstream_ws
-
-        fake_ws_client = FakeWsClient()
-        websocket = self.make_websocket(
-            headers={
-                "x-forwarded-proto": "https",
-                "host": "agents.example.org",
-                "sec-websocket-protocol": "chat.v1, chat.v2",
-            },
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                ),
-                "other": "keep-me",
-            },
-        )
-        websocket._incoming = [{"type": "websocket.receive", "text": "client-hello"}, {"type": "websocket.disconnect"}]
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy,
-                "upstream_websocket_client_for_agent",
-                return_value=fake_ws_client,
-            ),
-        ):
-            asyncio.run(authproxy.proxy_websocket("api/pty", websocket))
-
-        self.assertTrue(websocket.accepted)
-        self.assertEqual(websocket.accepted_subprotocol, "chat.v2")
-        self.assertEqual(websocket.sent_text, ["upstream-ready"])
-        self.assertEqual(fake_ws_client.upstream_ws.sent_text, ["client-hello"])
-        self.assertEqual(fake_ws_client.calls[0]["args"][0], "ws://agent-1/api/pty?token=test&channel=abc")
-        self.assertEqual(fake_ws_client.calls[0]["kwargs"]["headers"]["Cookie"], "other=keep-me")
-        self.assertEqual(fake_ws_client.calls[0]["kwargs"]["protocols"], ["chat.v1", "chat.v2"])
-        self.assertEqual(
-            fake_ws_client.calls[0]["kwargs"]["headers"][authproxy.AUTHENTICATED_USER_HEADER],
-            "alice",
-        )
-
-    def test_load_agent_registry_accepts_unix_socket_upstreams(self):
-        authproxy = self.load_authproxy()
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            registry_path = Path(temp_dir) / "authproxy_agents.json"
-            registry_path.write_text(
-                json.dumps(
-                    {
-                        "agents": [
-                            {
-                                "id": 1,
-                                "name": "Agent One",
-                                "allowed_user": "alice",
-                                "status": "start",
-                                "upstream_socket": "/sockets/agent-1.sock",
-                            }
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            agents_by_id, agents_by_user = authproxy.load_agent_registry(str(registry_path))
-
-        self.assertEqual(agents_by_id[1].upstream_socket, "/sockets/agent-1.sock")
-        self.assertEqual(agents_by_id[1].upstream_origin, "http://agent-1")
-        self.assertEqual(agents_by_user["alice"].agent_id, 1)
-
-    def test_proxy_uses_unix_socket_upstream_when_configured(self):
-        authproxy = self.load_authproxy()
-        config = self.socket_runtime_config(authproxy)
-
-        class FakeUpstreamResponse:
-            def __init__(self):
-                self.status_code = 200
-                self.headers = {"location": "http://agent-1/settings"}
-
-            async def aiter_raw(self):
-                yield b"ok"
-
-            async def aclose(self):
-                return None
-
-        class FakeUdsClient:
-            def __init__(self, *args, **kwargs):
-                self.args = args
-                self.kwargs = kwargs
-                self.calls = []
-
-            def build_request(self, method, url, **kwargs):
-                self.calls.append({"args": (method,), "kwargs": {"url": url, **kwargs}})
-                return types.SimpleNamespace(method=method, url=url, **kwargs)
-
-            async def send(self, upstream_request, stream=False):
-                del upstream_request, stream
-                return FakeUpstreamResponse()
-
-            async def aclose(self):
-                return None
-
-        uds_clients = []
-
-        def build_fake_client(*args, **kwargs):
-            client = FakeUdsClient(*args, **kwargs)
-            uds_clients.append(client)
-            return client
-
-        request = self.make_request(
-            types.SimpleNamespace(),
-            headers={"x-forwarded-proto": "https"},
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                )
-            },
-            path="/api/status",
-            query="verbose=1",
-            method="GET",
-        )
-
-        with (
-            mock.patch.object(authproxy, "load_config", return_value=config),
-            mock.patch.object(
-                authproxy.httpx,
-                "AsyncClient",
-                side_effect=build_fake_client,
-            ),
-            mock.patch.object(
-                authproxy.httpx,
-                "AsyncHTTPTransport",
-                side_effect=lambda **kwargs: types.SimpleNamespace(**kwargs),
-            ),
-        ):
-            response = asyncio.run(authproxy.proxy("api/status", request))
-
-        self.assertEqual(response.kwargs["status_code"], 200)
-        self.assertEqual(len(uds_clients), 1)
-        self.assertEqual(uds_clients[0].kwargs["transport"].uds, "/sockets/agent-1.sock")
-        self.assertEqual(uds_clients[0].calls[0]["kwargs"]["url"], "http://agent-1/api/status?verbose=1")
-        self.assertEqual(response.kwargs["headers"]["location"], "/settings")
-
-    def test_proxy_preserves_dashboard_authorization_and_sets_custom_user_header(self):
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        class FakeUpstreamResponse:
-            def __init__(self):
-                self.status_code = 200
-                self.headers = {}
-
-            async def aiter_raw(self):
-                yield b"ok"
-
-            async def aclose(self):
-                return None
-
-        class FakeUpstreamClient:
-            def __init__(self):
-                self.calls = []
-
-            def build_request(self, method, url, **kwargs):
-                self.calls.append({"args": (method,), "kwargs": {"url": url, **kwargs}})
-                return types.SimpleNamespace(method=method, url=url, **kwargs)
-
-            async def send(self, upstream_request, stream=False):
-                del upstream_request, stream
-                return FakeUpstreamResponse()
-
-        upstream_client = FakeUpstreamClient()
-        request = self.make_request(
-            upstream_client,
-            headers={
-                "Authorization": "Bearer dashboard-token",
-                authproxy.AUTHENTICATED_USER_HEADER: "spoofed-user",
-                "host": "agents.example.org",
-                "x-forwarded-proto": "https",
-            },
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                ),
-                "dashboard_cookie": "session-cookie",
-            },
-            path="/api/status",
-            method="GET",
-        )
-
-        with mock.patch.object(authproxy, "load_config", return_value=config):
-            response = asyncio.run(authproxy.proxy("api/status", request))
-
-        self.assertEqual(response.kwargs["status_code"], 200)
-        self.assertEqual(len(upstream_client.calls), 1)
-        upstream_headers = upstream_client.calls[0]["kwargs"]["headers"]
-        self.assertEqual(upstream_headers["Authorization"], "Bearer dashboard-token")
-        self.assertEqual(upstream_headers["Host"], "127.0.0.1:9120")
-        self.assertEqual(upstream_headers[authproxy.AUTHENTICATED_USER_HEADER], "alice")
-        self.assertEqual(upstream_headers["Cookie"], "dashboard_cookie=session-cookie")
-
-    def test_auth_me_returns_identity_from_session(self):
-        """GET /api/auth/me synthesises JSON response from NS8 session."""
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        request = self.make_request(
-            None,
-            headers={"x-forwarded-proto": "https"},
-            cookies={
-                authproxy.SESSION_COOKIE: json.dumps(
-                    {
-                        "allowed_user": "alice",
-                        "user_domain": config.user_domain,
-                        "agent_id": 1,
-                    }
-                )
-            },
-            path="/api/auth/me",
-            method="GET",
-        )
-
-        with mock.patch.object(authproxy, "load_config", return_value=config):
-            response = asyncio.run(authproxy.auth_me(request))
-
-        self.assertEqual(response.kwargs["status_code"], 200)
-        body = response.args[0]
-        self.assertEqual(body["user_id"], "alice")
-        self.assertEqual(body["display_name"], "alice")
-
-    def test_auth_me_rejects_missing_session(self):
-        """GET /api/auth/me returns 401 when dashboard session cookie is absent."""
-        authproxy = self.load_authproxy()
-        config = self.runtime_config(authproxy)
-
-        request = self.make_request(
-            None,
-            headers={"x-forwarded-proto": "https"},
-            cookies={},
-            path="/api/auth/me",
-            method="GET",
-        )
-
-        with mock.patch.object(authproxy, "load_config", return_value=config):
-            response = asyncio.run(authproxy.auth_me(request))
-
-        self.assertEqual(response.kwargs["status_code"], 401)
 
 
 class HermesModuleStateTest(unittest.TestCase):
@@ -1794,25 +583,19 @@ class HermesModuleStateTest(unittest.TestCase):
         self.assertIn("HERMES_DASHBOARD=true", service_template)
         self.assertIn("HERMES_DASHBOARD_HOST=127.0.0.1", service_template)
         self.assertIn("HERMES_DASHBOARD_PORT=9120", service_template)
-        self.assertIn("HERMES_DASHBOARD_INSECURE=true", service_template)
+        self.assertNotIn("HERMES_DASHBOARD_INSECURE", service_template)
         self.assertIn("gateway run", service_template)
         self.assertNotIn("seed-agent-home", service_template)
 
-        self.assertIn("Description=Hermes shared auth proxy", auth_template)
+        self.assertIn("Description=Hermes OIDC dashboard gateway", auth_template)
         self.assertIn("--name hermes-auth", auth_template)
         self.assertIn("--network=slirp4netns:allow_host_loopback=true", auth_template)
         self.assertIn("--publish 127.0.0.1:${TCP_PORT}:9119", auth_template)
         self.assertIn("install -d -m 0770 %S/state/dashboard-sockets", auth_template)
-        self.assertIn("EnvironmentFile=-%S/state/authproxy.env", auth_template)
-        self.assertIn("--env-file %S/state/authproxy.env", auth_template)
-        self.assertIn("--env-file %S/state/authproxy_secrets.env", auth_template)
-        self.assertIn("AUTH_PROXY_AGENT_REGISTRY=/app/authproxy/agents.json", auth_template)
-        self.assertIn("--volume %S/state/authproxy:/app/authproxy:ro,z", auth_template)
-        self.assertNotIn("authproxy_agents.json", auth_template)
-        self.assertIn("AUTH_PROXY_PORT=9119", auth_template)
-        self.assertIn("--volume %S/state/dashboard-sockets:/sockets:z", auth_template)
-        self.assertIn("${HERMES_AGENT_AUTH_IMAGE}", auth_template)
-        self.assertIn("python /app/authproxy.py", auth_template)
+        self.assertIn("gateway/gateway.conf:/etc/hermes/gateway.conf:ro,Z", auth_template)
+        self.assertIn("--volume %S/state/dashboard-sockets:/sockets:ro,z", auth_template)
+        self.assertIn("--userns=keep-id:uid=33,gid=33", auth_template)
+        self.assertNotIn("authproxy_secrets.env", auth_template)
 
         self.assertIn("Type=oneshot", pod_template)
         self.assertIn("RemainAfterExit=yes", pod_template)
@@ -1831,47 +614,33 @@ class HermesModuleStateTest(unittest.TestCase):
         self.assertIn("--pod hermes-pod-%i", socket_template)
         self.assertIn("--volume %S/state/dashboard-sockets:/sockets:z", socket_template)
         self.assertIn("${HERMES_AGENT_SOCKET_IMAGE}", socket_template)
-        self.assertIn("UNIX-LISTEN:/sockets/agent-%i.sock,fork,unlink-early,mode=0660", socket_template)
-        self.assertIn("TCP-CONNECT:127.0.0.1:9120", socket_template)
+        self.assertIn("--env HERMES_AGENT_ID=%i", socket_template)
+        self.assertIn("--cap-drop=ALL", socket_template)
         self.assertNotIn("ExecStartPost=/bin/sh -c", socket_template)
 
     def test_hermes_containerfile_uses_expected_base_image(self):
         containerfile = HERMES_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/nousresearch/hermes-agent:v2026.9.24", containerfile)
-        self.assertIn(
-            "RUN cd /opt/hermes && npx --yes agent-browser@0.35.1 install --with-deps",
-            containerfile,
+        self.assertEqual(
+            containerfile.splitlines()[0],
+            "FROM docker.io/nousresearch/hermes-agent:v0.23.6"
+            "@sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b",
         )
-        self.assertIn("edge-tts==7.2.7", containerfile)
-        self.assertIn("lark-oapi==1.5.3", containerfile)
-        self.assertIn("qrcode==7.4.2", containerfile)
-        # Reproducible builds: no floating pip or npm versions.
-        for line in containerfile.splitlines():
-            stripped = line.strip().rstrip("\\").strip()
-            if stripped.startswith("RUN pip install") or stripped.startswith("npm install -g") or "@latest" in stripped:
-                self.assertNotIn("@latest", stripped, line)
-        pip_block = containerfile.split("RUN pip install", 1)[1].split("\n\n", 1)[0]
+        pip_install = 'pip --python "$HERMES_PYTHON" install --no-cache-dir'
+        self.assertIn(pip_install, containerfile)
+        pip_block = containerfile.split(pip_install, 1)[1].split("\n    &&", 1)[0]
         for package in pip_block.replace("\\", " ").split():
-            if package.startswith("-") or package in {"--no-cache-dir", "--break-system-packages"}:
-                continue
             self.assertRegex(package, r"^[A-Za-z0-9_.-]+==[0-9][A-Za-z0-9_.]*$", f"unpinned pip package: {package}")
-        self.assertIn("npm install -g @qwen-code/qwen-code@0.23.2", containerfile)
-        self.assertNotIn("COPY containers/hermes/entrypoint.sh /entrypoint.sh", containerfile)
-        self.assertNotIn('ENTRYPOINT [ "/entrypoint.sh" ]', containerfile)
+        self.assertIn("npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0", containerfile)
         self.assertNotIn("USER hermes", containerfile)
         self.assertIn("USER root", containerfile)
         self.assertFalse(
-            any(line.lstrip().startswith("ENTRYPOINT") for line in containerfile.splitlines()),
-            "the wrapper must inherit the upstream entrypoint",
+            any(line.lstrip().startswith(("ENTRYPOINT", "ENV PATH")) for line in containerfile.splitlines()),
+            "the wrapper must inherit the upstream entrypoint and PATH",
         )
-        self.assertIn("COPY favicon.ico /tmp/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/hermes_cli/web_dist/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/web/public/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/website/static/img/favicon.ico", containerfile)
-        self.assertNotIn("FROM docker.io/node:24.11.1-slim AS dashboard-builder", containerfile)
-        self.assertNotIn("COPY patch_dashboard_source.py /opt/hermes/patch_dashboard_source.py", containerfile)
-        self.assertNotIn("ns8-web-dist", containerfile)
+        self.assertIn("COPY --chmod=0644 favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico", containerfile)
+        self.assertNotIn("npm run build", containerfile)
+        self.assertNotIn("agent-browser", containerfile)
 
     def test_build_images_script_builds_hermes_from_its_own_context(self):
         build_script = BUILD_IMAGES_PATH.read_text(encoding="utf-8")
@@ -1887,20 +656,16 @@ class HermesModuleStateTest(unittest.TestCase):
     def test_auth_containerfile_installs_proxy_runtime(self):
         containerfile = AUTH_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/python:3.12-slim", containerfile)
-        self.assertIn('org.opencontainers.image.title="hermes-agent-auth"', containerfile)
-        self.assertIn("aiohttp==3.12.13", containerfile)
-        self.assertIn("fastapi==0.115.12", containerfile)
-        self.assertIn("ldap3==2.9.1", containerfile)
-        self.assertIn("COPY authproxy.py /app/authproxy.py", containerfile)
+        self.assertIn("libapache2-mod-auth-openidc", containerfile)
+        self.assertNotIn("authproxy.py", containerfile)
 
     def test_socket_containerfile_installs_relay_runtime(self):
         containerfile = SOCKET_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/alpine:3.21", containerfile)
+        self.assertIn("FROM docker.io/library/debian:13-slim@sha256:", containerfile)
         self.assertIn('org.opencontainers.image.title="hermes-agent-socket"', containerfile)
-        self.assertIn("apk add --no-cache socat", containerfile)
-        self.assertIn('ENTRYPOINT ["/usr/bin/socat"]', containerfile)
+        self.assertIn("USER haproxy:0", containerfile)
+        self.assertIn('"/usr/sbin/haproxy"', containerfile)
 
     def test_build_images_script_publishes_socket_image_and_one_tcp_port(self):
         build_script = BUILD_IMAGES_PATH.read_text(encoding="utf-8")
@@ -1943,7 +708,7 @@ class HermesModuleStateTest(unittest.TestCase):
         kickstart = KICKSTART_PATH.read_text(encoding="utf-8")
         self.assertIn("runagent -m ${module_id} sh -lc", kickstart)
         self.assertNotIn("runuser -u", kickstart)
-        self.assertEqual(kickstart.count(r"-w '\%{http_code}'"), 5)
+        self.assertIn("ns8_dashboard_fixture.py", kickstart)
         self.assertNotIn("-w '%{http_code}'", kickstart)
 
     def test_smarthost_changed_event_restarts_active_primary_units(self):
@@ -2127,9 +892,6 @@ class HermesModuleStateTest(unittest.TestCase):
 
             public_env = read_envfile(Path("agents") / "1" / "agent.env")
             agent_secrets = read_envfile(self.state.SECRETS_DIR / "1.env")
-            authproxy_env = read_envfile(Path("authproxy.env"))
-            authproxy_secrets = read_envfile(Path("authproxy_secrets.env"))
-            authproxy_agents = json.loads(self.state.AUTHPROXY_AGENTS_FILE.read_text(encoding="utf-8"))
             shared_secrets = read_envfile(self.state.SHARED_SECRETS_ENVFILE)
 
             self.assertEqual(public_env["AGENT_NAME"], "Alice User")
@@ -2166,26 +928,8 @@ class HermesModuleStateTest(unittest.TestCase):
                     "SMTP_PASSWORD",
                 },
             )
-            self.assertEqual(authproxy_env["USER_DOMAIN"], "example.org")
-            self.assertEqual(authproxy_env["LDAP_HOST"], "10.0.2.2")
-            self.assertEqual(authproxy_secrets["LDAP_BIND_DN"], "cn=ldapservice,dc=example,dc=org")
-            self.assertTrue(authproxy_secrets["HERMES_AUTH_SESSION_SECRET"])
-            self.assertEqual(
-                authproxy_agents,
-                {
-                    "agents": [
-                        {
-                            "id": 1,
-                            "name": "Alice User",
-                            "allowed_user": "alice",
-                            "status": "start",
-                            "upstream_socket": "/sockets/agent-1.sock",
-                        }
-                    ]
-                },
-            )
             self.assertEqual(shared_secrets["SMTP_PASSWORD"], "secret-pass")
-            self.assertTrue(shared_secrets["HERMES_AUTH_SESSION_SECRET"])
+            self.assertFalse(Path("authproxy_secrets.env").exists())
             self.assertTrue((Path("agents") / "1" / "agent.env").is_file())
             self.assertTrue((self.state.SECRETS_DIR / "1.env").is_file())
             self.assertFalse((Path("agents") / "1" / "home").exists())
@@ -2234,7 +978,7 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertEqual(agent_secrets["SMTP_PASSWORD"], "secret-pass")
             self.assertTrue(agent_secrets["HERMES_AGENT_SECRET"])
             self.assertTrue(agent_secrets["API_SERVER_KEY"])
-            self.assertTrue(read_envfile(Path("authproxy_secrets.env"))["HERMES_AUTH_SESSION_SECRET"])
+            self.assertFalse(Path("authproxy_secrets.env").exists())
 
     def test_sync_agent_runtime_files_generates_unique_api_server_keys_per_agent(self):
         with tempfile.TemporaryDirectory() as temp_dir, working_directory(temp_dir):
@@ -2545,49 +1289,11 @@ class HermesModuleStateTest(unittest.TestCase):
             for index, call in enumerate(run_mock.call_args_list):
                 self.assertEqual(call.kwargs.get("check"), index in checked_indexes)
 
-    def test_update_module_script_restarts_enabled_runtime_services(self):
-        enabled_units = {
-            "hermes@1.service": 0,
-            "hermes-socket@1.service": 0,
-            "hermes@3.service": 1,
-            "hermes-socket@3.service": 0,
-            "hermes-auth.service": 0,
-        }
-
-        def run_side_effect(*args, **kwargs):
-            command = args[0]
-            if command[:4] == ["systemctl", "--user", "is-enabled", "--quiet"]:
-                return types.SimpleNamespace(returncode=enabled_units[command[4]])
-
-            return types.SimpleNamespace(returncode=0)
-
-        with tempfile.TemporaryDirectory() as temp_dir, working_directory(temp_dir):
-            self.state.write_jsonfile(
-                Path("agents") / "1" / "metadata.json",
-                {"id": 1, "name": "One", "role": "developer", "status": "start"},
-            )
-            self.state.ensure_private_directory(Path("agents") / "3")
-
-            with mock.patch("subprocess.run", side_effect=run_side_effect) as run_mock:
-                runpy.run_path(str(UPDATE_RESTART_SCRIPT_PATH), run_name="__main__")
-
-        logged_commands = [call.args[0] for call in run_mock.call_args_list]
-        self.assertEqual(
-            logged_commands,
-            [
-                ["systemctl", "--user", "is-enabled", "--quiet", "hermes@1.service"],
-                ["systemctl", "--user", "restart", "hermes@1.service"],
-                ["systemctl", "--user", "is-enabled", "--quiet", "hermes-socket@1.service"],
-                ["systemctl", "--user", "restart", "hermes-socket@1.service"],
-                ["systemctl", "--user", "is-enabled", "--quiet", "hermes@3.service"],
-                ["systemctl", "--user", "is-enabled", "--quiet", "hermes-socket@3.service"],
-                ["systemctl", "--user", "restart", "hermes-socket@3.service"],
-                ["systemctl", "--user", "is-enabled", "--quiet", "hermes-auth.service"],
-                ["systemctl", "--user", "restart", "hermes-auth.service"],
-            ],
-        )
-        for index, call in enumerate(run_mock.call_args_list):
-            self.assertEqual(call.kwargs.get("check"), index in {1, 3, 6, 8})
+    def test_update_reconciles_through_locked_configure_action(self):
+        with mock.patch("os.execl") as execute:
+            runpy.run_path(str(UPDATE_RESTART_SCRIPT_PATH), run_name="__main__")
+        apply = ROOT / "imageroot" / "actions" / "configure-module" / "09apply"
+        execute.assert_called_once_with(apply, str(apply), "--upgrade")
 
     def test_seed_agent_home_action_requires_generated_public_envfile(self):
         with tempfile.TemporaryDirectory() as temp_dir, working_directory(temp_dir):
@@ -2650,6 +1356,9 @@ class HermesModuleStateTest(unittest.TestCase):
             )
 
             with (
+                tempfile.TemporaryDirectory() as isolated_state,
+                working_directory(isolated_state),
+                mock.patch("hermes_identity.read_pending_identity", return_value={"idp": "", "issuer": ""}),
                 mock.patch.dict(
                     os.environ,
                     {
@@ -2967,6 +1676,9 @@ class HermesModuleStateTest(unittest.TestCase):
                 agent_stub.bind_user_domains.assert_called_once_with([])
                 command_list = [call.args[0] for call in run_command.call_args_list]
                 self.assertEqual(
+                    command_list.pop(0), ["systemctl", "--user", "disable", "--now", "hermes-auth.service"]
+                )
+                self.assertEqual(
                     command_list[:6],
                     [
                         ["systemctl", "--user", "disable", "--now", "hermes-socket@2.service"],
@@ -3014,6 +1726,10 @@ class HermesModuleStateTest(unittest.TestCase):
 
     def run_reconcile_agent_services(self, active_units=None):
         """Run step 95 once; returns the list of executed commands."""
+        # Step 17 stages the checked config before step 95 activates it.
+        self.state.write_private_textfile(Path("gateway/candidate.conf"), Path("gateway/gateway.conf").read_text())
+        self.state.write_private_textfile(Path("gateway/candidate-network.env"), "")
+        self.state.write_private_textfile(Path("gateway/candidate-ca.pem"), "fixture")
         active_units = set(active_units or [])
         commands = []
 
@@ -3025,6 +1741,8 @@ class HermesModuleStateTest(unittest.TestCase):
 
         with (
             stubbed_agent_module(unset_env=mock.Mock()),
+            mock.patch("gateway_lifecycle.wait_for_backends"),
+            mock.patch("gateway_lifecycle.wait_for_gateway"),
             mock.patch("subprocess.run", side_effect=run_side_effect),
             mock.patch("sys.stdin", io.StringIO("{}")),
         ):
@@ -3060,9 +1778,7 @@ class HermesModuleStateTest(unittest.TestCase):
                 )
                 write_envfile(Path("agents") / str(agent_id) / "agent.env", {"AGENT_ID": str(agent_id)})
                 write_envfile(self.state.SECRETS_DIR / f"{agent_id}.env", {"API_SERVER_KEY": f"key{agent_id}"})
-            write_envfile(Path("authproxy.env"), {"USER_DOMAIN": "example.org"})
-            write_envfile(Path("authproxy_secrets.env"), {"HERMES_AUTH_SESSION_SECRET": "s"})
-            self.state.write_jsonfile(self.state.AUTHPROXY_AGENTS_FILE, {"agents": []})
+            self.state.write_private_textfile(Path("gateway/gateway.conf"), "first")
 
             all_units = {
                 "hermes@1.service",
@@ -3103,7 +1819,7 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertNotIn(["systemctl", "--user", "start", "hermes@2.service"], fourth)
 
             # Auth proxy inputs changed: only hermes-auth restarts.
-            self.state.write_jsonfile(self.state.AUTHPROXY_AGENTS_FILE, {"agents": [{"id": 1}]})
+            self.state.write_private_textfile(Path("gateway/gateway.conf"), "second")
             fifth = self.run_reconcile_agent_services(active_units=all_units)
             self.assertIn(["systemctl", "--user", "start", "hermes-auth.service"], fifth)
             self.assertNotIn(["systemctl", "--user", "start", "hermes@1.service"], fifth)
@@ -3161,7 +1877,26 @@ class HermesModuleStateTest(unittest.TestCase):
                     }
                 )
 
+                staged = {
+                    "host": "agents.example.org",
+                    "domain": "example.org",
+                    "issuer": "https://id.example.org/realms/example.org",
+                    "idp": "test-provider",
+                    "client_id": "hermes-agent1",
+                    "client_secret": "fixture",
+                    "prune_callbacks": False,
+                    "agents": [
+                        dict(
+                            json.loads(request)["agents"][0],
+                            owner_uuid="ab610f26-88a2-11ee-8178-5557bb395b44",
+                            owner_domain="example.org",
+                        )
+                    ],
+                }
                 with (
+                    mock.patch("hermes_identity.stage_identity", return_value=staged),
+                    mock.patch("gateway_lifecycle.wait_for_backends"),
+                    mock.patch("gateway_lifecycle.wait_for_gateway"),
                     mocked_ldap_modules(
                         domains={
                             "example.org": {
@@ -3182,6 +1917,7 @@ class HermesModuleStateTest(unittest.TestCase):
                         os.environ,
                         {
                             "MODULE_ID": "hermes-agent1",
+                            "HERMES_AGENT_AUTH_IMAGE": "test/gateway",
                             "TIMEZONE": "UTC",
                             "TCP_PORT": "20001",
                             "HERMES_AGENT_HERMES_IMAGE": "quay.io/example/hermes:test",
@@ -3534,93 +2270,15 @@ class HermesModuleStateTest(unittest.TestCase):
             elif "agent.tasks" in sys.modules:
                 del sys.modules["agent.tasks"]
 
-    def test_restore_module_replays_configure_module_from_restored_state(self):
-        original_agent = sys.modules.get("agent")
-        original_agent_tasks = sys.modules.get("agent.tasks")
-        agent_tasks_stub = types.ModuleType("agent.tasks")
-        agent_tasks_stub.run = mock.Mock(return_value={"exit_code": 0})
-
-        agent_stub = types.ModuleType("agent")
-        agent_stub.set_env = mock.Mock(side_effect=set_env_side_effect)
-        agent_stub.unset_env = mock.Mock(side_effect=unset_env_side_effect)
-        agent_stub.assert_exp = mock.Mock()
-        agent_stub.tasks = agent_tasks_stub
-        sys.modules["agent"] = agent_stub
-        sys.modules["agent.tasks"] = agent_tasks_stub
-
-        try:
-            with (
-                tempfile.TemporaryDirectory() as temp_dir,
-                working_directory(temp_dir),
-                mock.patch.dict(
-                    os.environ,
-                    {"AGENT_ID": "module/hermes-agent15", "TIMEZONE": "UTC"},
-                    clear=False,
-                ),
-            ):
-                self.state.write_jsonfile(
-                    Path("agents") / "1" / "metadata.json",
-                    {
-                        "id": 1,
-                        "name": "Restored Agent",
-                        "role": "developer",
-                        "status": "start",
-                        "allowed_user": "alice",
-                    },
-                )
-                request = json.dumps(
-                    {
-                        "environment": {
-                            "TIMEZONE": " Europe/Rome ",
-                            "BASE_VIRTUALHOST": " Agents.Example.ORG ",
-                            "USER_DOMAIN": " Example.Org ",
-                            "LETS_ENCRYPT": "true",
-                            "HERMES_AGENT_HERMES_IMAGE": "quay.io/example/hermes:restored",
-                        }
-                    }
-                )
-
-                run_action(RESTORE_MODULE_ACTION_DIR, request)
-
-                self.assertEqual(
-                    read_envfile("environment"),
-                    {
-                        "TIMEZONE": "Europe/Rome",
-                        "BASE_VIRTUALHOST": "agents.example.org",
-                        "USER_DOMAIN": "example.org",
-                        "LETS_ENCRYPT": "true",
-                    },
-                )
-                agent_tasks_stub.run.assert_called_once_with(
-                    agent_id="module/hermes-agent15",
-                    action="configure-module",
-                    data={
-                        "base_virtualhost": "agents.example.org",
-                        "user_domain": "example.org",
-                        "lets_encrypt": True,
-                        "agents": [
-                            {
-                                "id": 1,
-                                "name": "Restored Agent",
-                                "role": "developer",
-                                "status": "start",
-                                "allowed_user": "alice",
-                            }
-                        ],
-                    },
-                )
-                agent_stub.assert_exp.assert_called_once()
-                self.assertEqual(agent_stub.assert_exp.call_args.args[0], True)
-        finally:
-            if original_agent is not None:
-                sys.modules["agent"] = original_agent
-            else:
-                del sys.modules["agent"]
-
-            if original_agent_tasks is not None:
-                sys.modules["agent.tasks"] = original_agent_tasks
-            elif "agent.tasks" in sys.modules:
-                del sys.modules["agent.tasks"]
+    def test_restore_reconciles_through_locked_configure_action(self):
+        with (
+            stubbed_agent_module(),
+            mock.patch("sys.stdin", io.StringIO('{"environment":{}, "replace":true}')),
+            mock.patch("os.execl") as execute,
+        ):
+            runpy.run_path(str(RESTORE_CONFIGURE_PATH), run_name="__main__")
+        apply = ROOT / "imageroot" / "actions" / "configure-module" / "09apply"
+        execute.assert_called_once_with(apply, str(apply), "--restore")
 
     def test_state_include_contains_only_canonical_restore_inputs(self):
         state_include = STATE_INCLUDE_PATH.read_text(encoding="utf-8").splitlines()
@@ -3747,7 +2405,12 @@ class HermesModuleStateTest(unittest.TestCase):
         original_agent = sys.modules.get("agent")
         original_agent_tasks = sys.modules.get("agent.tasks")
         agent_tasks_stub = types.ModuleType("agent.tasks")
-        agent_tasks_stub.run = mock.Mock(return_value={"exit_code": 0})
+        agent_tasks_stub.run = mock.Mock(
+            side_effect=[
+                {"exit_code": 0, "output": [{"instance": "hermes-agent1-hermes-auth", "host": "agents.test"}]},
+                {"exit_code": 0},
+            ]
+        )
 
         agent_stub = types.ModuleType("agent")
         agent_stub.resolve_agent_id = mock.Mock(return_value="module/traefik1")
@@ -3769,6 +2432,7 @@ class HermesModuleStateTest(unittest.TestCase):
                         {
                             "MODULE_ID": "hermes-agent1",
                             self.state.LETS_ENCRYPT_ENV: "true",
+                            self.state.BASE_VIRTUALHOST_ENV: "agents.test",
                         },
                         clear=False,
                     ),
@@ -3779,6 +2443,11 @@ class HermesModuleStateTest(unittest.TestCase):
                 self.assertEqual(
                     agent_tasks_stub.run.call_args_list,
                     [
+                        mock.call(
+                            agent_id="module/traefik1",
+                            action="list-routes",
+                            data={"expand_list": True},
+                        ),
                         mock.call(
                             agent_id="module/traefik1",
                             action="delete-route",
@@ -3831,6 +2500,8 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertEqual(
                 json.loads(stdout.getvalue()),
                 {
+                    "idp": "",
+                    "dashboard_status": "setup-required",
                     "base_virtualhost": "agents.example.org",
                     "user_domain": "example.org",
                     "lets_encrypt": True,
@@ -3923,8 +2594,7 @@ class HermesModuleStateTest(unittest.TestCase):
                 self.sync.sync_agent_runtime_files()
             self.assertTrue((Path("agents") / "1" / "agent.env").is_file())
             self.assertFalse((Path("agents") / "3" / "agent.env").exists())
-            registry = json.loads(self.state.AUTHPROXY_AGENTS_FILE.read_text(encoding="utf-8"))
-            self.assertEqual([record["id"] for record in registry["agents"]], [1])
+            self.assertFalse(Path("gateway/gateway.conf").exists())
             self.assertIn("ignoring agents/2", stderr.getvalue())
 
     def test_validation_constants_match_schemas_and_ui_fallbacks(self):
@@ -3933,7 +2603,9 @@ class HermesModuleStateTest(unittest.TestCase):
         list) must stay identical or the UI can silently drop agents."""
         import re
 
-        input_schema = json.loads((CONFIGURE_MODULE_ACTION_DIR / "validate-input.json").read_text(encoding="utf-8"))
+        input_schema = json.loads(
+            (ROOT / "imageroot" / "actions" / "configure-module" / "validate-input.json").read_text(encoding="utf-8")
+        )
         output_schema = json.loads((GET_CONFIGURATION_PATH.parent / "validate-output.json").read_text(encoding="utf-8"))
         roles = list(self.state.ALLOWED_ROLES)
 
@@ -4325,7 +2997,10 @@ class HermesModuleStateTest(unittest.TestCase):
         sys.modules["agent"] = agent_stub
 
         try:
-            with mock.patch("sys.stdin", io.StringIO(json.dumps({"user_domain": "Example.ORG"}))):
+            with (
+                mock.patch("sys.stdin", io.StringIO(json.dumps({"user_domain": "Example.ORG"}))),
+                mock.patch("hermes_identity.read_pending_identity", return_value={"prune_callbacks": False}),
+            ):
                 runpy.run_path(
                     str(CONFIGURE_MODULE_ACTION_DIR / "25configure-user-domain"),
                     run_name="__main__",

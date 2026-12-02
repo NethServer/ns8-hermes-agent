@@ -10,8 +10,11 @@ import agent.tasks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
 
+from hermes_routes import hostname_routes
+
 from action_logging import describe_task_failure, log_action_failure
 from hermes_agent_state import (
+    BASE_VIRTUALHOST_ENV,
     LETS_ENCRYPT_ENV,
     env_to_bool,
     shared_route_instance_name,
@@ -27,11 +30,13 @@ def main():
 
     cleanup_lets_encrypt = env_to_bool(os.getenv(LETS_ENCRYPT_ENV))
 
-    # Delete the shared route first, then remove any retained legacy per-agent
-    # route instances from older module revisions.
     route_request = {"instance": shared_route_instance_name(module_id=os.environ.get("MODULE_ID"))}
     if cleanup_lets_encrypt:
-        route_request["lets_encrypt_cleanup"] = True
+        owners = hostname_routes(traefik_agent_id, os.getenv(BASE_VIRTUALHOST_ENV))
+        # Traefik removes ACME state for the hostname across all routes.
+        # This source may be destroyed just after a same-node replacement.
+        if owners == {route_request["instance"]}:
+            route_request["lets_encrypt_cleanup"] = True
     response = agent.tasks.run(
         agent_id=traefik_agent_id,
         action="delete-route",

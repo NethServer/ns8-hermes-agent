@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Run migrations under the core update and backup locks and stop at the first failure."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root / "pypkg"))
+from gateway_lifecycle import runtime_file
+
+stamp = runtime_file("upgrade-complete")
+stamp.unlink(missing_ok=True)
+control_fds = (int(os.environ["AGENT_COMFD"]),) if "AGENT_COMFD" in os.environ else ()
+for step in sorted((root / "upgrade").glob("[0-9][0-9]*")):
+    subprocess.run([str(step)], check=True, pass_fds=control_fds)
+stamp.write_text(os.environ["AGENT_TASK_ID"])

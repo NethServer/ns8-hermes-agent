@@ -1,0 +1,6 @@
+# The destination creates its own OIDC client, session keys and backend tokens.
+- /state/gateway/
+- /state/gateway-identity.pending.json
+- /state/dashboard-sockets/
+- /state/authproxy/
+- /state/authproxy*.env

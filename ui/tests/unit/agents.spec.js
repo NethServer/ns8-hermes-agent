@@ -202,6 +202,26 @@ describe("mapValidationErrors", () => {
     });
   });
 
+  test("surfaces changed directory accounts and sends explicit confirmation only", () => {
+    const changed = mapValidationErrors([
+      { field: "agents[0].allowed_user", error: "owner_identity_changed" },
+    ]);
+    expect(changed.form.allowedUser).toBe("owner_identity_changed");
+    const agent = {
+      id: 2,
+      name: "Support",
+      status: "start",
+      role: "default",
+      allowed_user: "alice",
+    };
+    expect(buildAgentPayload([agent])[0]).not.toHaveProperty("reassign_owner");
+    expect(
+      buildAgentPayload(
+        normalizeAgents([{ ...agent, reassign_owner: true }]),
+      )[0].reassign_owner,
+    ).toBe(true);
+  });
+
   test("tolerates records without a field", () => {
     expect(
       mapValidationErrors([{ parameter: "(root)", error: "invalid_request" }])

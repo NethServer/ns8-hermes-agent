@@ -49,6 +49,7 @@ export function normalizeAgents(agents) {
       role: agentData.role,
       status: agentData.status === "stop" ? "stop" : "start",
       allowed_user: normalizeAllowedUser(agentData.allowed_user),
+      ...(agentData.reassign_owner === true ? { reassign_owner: true } : {}),
     }))
     .sort((left, right) => left.id - right.id);
 }
@@ -60,6 +61,7 @@ export function buildAgentPayload(agents) {
     role: agentData.role,
     status: agentData.status,
     allowed_user: normalizeAllowedUser(agentData.allowed_user),
+    ...(agentData.reassign_owner === true ? { reassign_owner: true } : {}),
   }));
 }
 
@@ -220,9 +222,12 @@ export function mapValidationErrors(validationErrors) {
       mapped.form.role = "agent_role_invalid";
     } else if (field.endsWith(".allowed_user")) {
       mapped.form.allowedUser =
-        code === "agent_allowed_user_required"
-          ? "allowed_user_required"
-          : "allowed_user_invalid";
+        {
+          owner_identity_changed: "owner_identity_changed",
+          owner_identity_unavailable: "owner_identity_unavailable",
+          owner_account_locked: "owner_account_locked",
+          agent_allowed_user_required: "allowed_user_required",
+        }[code] || "allowed_user_invalid";
     }
   }
 

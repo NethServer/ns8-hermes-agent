@@ -16,23 +16,15 @@ from hermes_agent_state import (
     AGENT_SECRET_KEY,
     AGENTS_DIR,
     API_SERVER_SECRET_KEY,
-    AUTH_SESSION_SECRET_KEY,
-    AUTHPROXY_AGENTS_FILE,
-    AUTHPROXY_ENVFILE,
-    AUTHPROXY_SECRETS_ENVFILE,
     BASE_VIRTUALHOST_ENV,
-    LEGACY_AUTHPROXY_AGENTS_FILE,
     SECRETS_DIR,
     SHARED_SECRETS_ENVFILE,
     SMTP_PUBLIC_KEYS,
     SMTP_SECRET_KEY,
     USER_DOMAIN_ENV,
-    agent_dashboard_socket_path,
     ensure_private_directory,
     read_agent_state_report,
-    write_jsonfile,
 )
-from hermes_user_domain import public_runtime_env, secrets_runtime_env
 
 
 def timezone_value(shared_environment=None):
@@ -104,8 +96,7 @@ def build_agent_public_env(agent_data, shared_environment):
     if allowed_user:
         env_data[AGENT_ALLOWED_USER_ENV] = allowed_user
 
-    # Only the shared auth proxy talks to LDAP. Agents get the domain name for
-    # display purposes and nothing that would let them reach the directory.
+    # The user domain is a display value; directory credentials stay with NS8.
     user_domain = (shared_environment.get(USER_DOMAIN_ENV) or "").strip().lower()
     if user_domain:
         env_data[USER_DOMAIN_ENV] = user_domain
@@ -149,76 +140,12 @@ def build_agent_secrets(
     return env_data
 
 
-def ensure_shared_session_secret(shared_secrets):
-    session_secret = (shared_secrets.get(AUTH_SESSION_SECRET_KEY) or "").strip()
-    if session_secret:
-        return shared_secrets
-
-    updated_shared_secrets = dict(shared_secrets)
-    updated_shared_secrets[AUTH_SESSION_SECRET_KEY] = generate_secret()
-    ensure_private_directory(SECRETS_DIR)
-    agent.write_envfile(SHARED_SECRETS_ENVFILE, updated_shared_secrets)
-    return updated_shared_secrets
-
-
-def build_authproxy_env(shared_environment):
-    env_data = {
-        "TIMEZONE": timezone_value(shared_environment),
-        "TZ": timezone_value(shared_environment),
-    }
-
-    user_domain = (shared_environment.get(USER_DOMAIN_ENV) or "").strip().lower()
-    if user_domain:
-        env_data.update(public_runtime_env(user_domain))
-
-    return env_data
-
-
-def build_authproxy_secrets(shared_secrets, shared_environment):
-    env_data = {
-        AUTH_SESSION_SECRET_KEY: shared_secrets[AUTH_SESSION_SECRET_KEY],
-    }
-
-    user_domain = (shared_environment.get(USER_DOMAIN_ENV) or "").strip().lower()
-    if user_domain:
-        env_data.update(secrets_runtime_env(user_domain))
-
-    return env_data
-
-
-def build_authproxy_agents(agent_data_list):
-    agent_records = []
-
-    for agent_data in agent_data_list:
-        allowed_user = (agent_data.get("allowed_user") or "").strip()
-        if not allowed_user:
-            continue
-
-        agent_records.append(
-            {
-                "id": agent_data["id"],
-                "name": agent_data["name"],
-                "allowed_user": allowed_user,
-                "status": agent_data["status"],
-                "upstream_socket": agent_dashboard_socket_path(agent_data["id"]),
-            }
-        )
-
-    return {"agents": agent_records}
-
-
 def sync_agent_runtime_files(agent_id=None):
     shared_environment = agent.read_envfile("environment")
-    shared_secrets = ensure_shared_session_secret(agent.read_envfile(SHARED_SECRETS_ENVFILE))
+    shared_secrets = agent.read_envfile(SHARED_SECRETS_ENVFILE)
     all_agent_data = read_valid_agents()
     agent_data_list = [agent_by_id(agent_id, all_agent_data)] if agent_id is not None else all_agent_data
     known_api_server_keys = existing_agent_api_server_keys(all_agent_data)
-
-    agent.write_envfile(AUTHPROXY_ENVFILE, build_authproxy_env(shared_environment))
-    agent.write_envfile(AUTHPROXY_SECRETS_ENVFILE, build_authproxy_secrets(shared_secrets, shared_environment))
-    write_jsonfile(AUTHPROXY_AGENTS_FILE, build_authproxy_agents(all_agent_data))
-    if LEGACY_AUTHPROXY_AGENTS_FILE.is_file():
-        LEGACY_AUTHPROXY_AGENTS_FILE.unlink()
 
     ensure_private_directory(SECRETS_DIR)
     for agent_data in agent_data_list:

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Check OIDC prerequisites before core extracts the candidate imageroot."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import agent
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prepare" / "pypkg"))
+from hermes_upgrade import verify_preparation
+
+request = json.load(sys.stdin)
+target = request["module_url"]
+if request.get("force"):
+    agent.run_helper("podman", "pull", target).check_returncode()
+else:
+    agent.run_helper("podman-pull-missing", target).check_returncode()
+image = json.loads(subprocess.check_output(["podman", "image", "inspect", target]))[0]
+if (image.get("Labels") or {}).get("org.nethserver.hermes.dashboard") == "oidc":
+    verify_preparation()

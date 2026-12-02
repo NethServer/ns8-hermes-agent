@@ -9,6 +9,8 @@ import agent
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
 
+from hermes_identity import read_pending_identity, register_client
+
 from action_logging import log_action_failure
 from hermes_agent_state import USER_DOMAIN_ENV
 from hermes_user_domain import normalize_user_domain
@@ -28,6 +30,12 @@ def main():
 
     if not agent.bind_user_domains(domain_list):
         raise ValueError("failed to bind selected user domains")
+
+    identity = read_pending_identity()
+    if identity["prune_callbacks"]:
+        secret = register_client(identity, [identity["host"]])
+        if secret != identity["client_secret"]:
+            raise ValueError("OIDC client secret changed during configuration; retry configuration")
 
 
 if __name__ == "__main__":

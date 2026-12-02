@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Close admission before core can restart units against new code or restored metadata."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pypkg"))
+from gateway_lifecycle import begin_recovery
+
+begin_recovery()

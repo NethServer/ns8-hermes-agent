@@ -1,0 +1,4 @@
+#!/bin/sh
+# Reserve this action step in the pre-extraction descriptor. The OIDC major
+# installs its hard-failing verifier at this same path before core executes it.
+exit 0

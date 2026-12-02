@@ -9,6 +9,8 @@ import agent
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
 
+from hermes_identity import IDP_ENV, ISSUER_ENV, read_pending_identity
+
 from action_logging import log_action_failure
 from hermes_agent_state import (
     BASE_VIRTUALHOST_ENV,
@@ -33,6 +35,13 @@ def main():
     current_base_virtualhost = normalize_base_virtualhost(os.getenv(BASE_VIRTUALHOST_ENV))
     current_lets_encrypt = env_to_bool(os.getenv(LETS_ENCRYPT_ENV))
     base_virtualhost_changed = False
+
+    identity = read_pending_identity()
+    for key, value in ((IDP_ENV, identity["idp"]), (ISSUER_ENV, identity["issuer"])):
+        if value:
+            agent.set_env(key, value)
+        else:
+            agent.unset_env(key)
 
     if "base_virtualhost" in request:
         base_virtualhost = normalize_base_virtualhost(request.get("base_virtualhost"))

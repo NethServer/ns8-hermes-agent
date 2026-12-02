@@ -1,4 +1,4 @@
-# Python style baseline for the NS8 module payload, the auth proxy and tests.
+# Python style baseline for the NS8 module payload, the dashboard gateway and tests.
 # Action steps and helper scripts have no .py extension, so they are included
 # explicitly. Run: ruff check . && ruff format --check .
 line-length = 120
@@ -6,7 +6,9 @@ target-version = "py311"
 extend-include = [
   "imageroot/actions/*/[0-9]*",
   "imageroot/bin/*",
+  "imageroot/configure/steps/*",
   "imageroot/update-module.d/*",
+  "imageroot/upgrade/*",
 ]
 extend-exclude = ["ui", ".venv"]
 

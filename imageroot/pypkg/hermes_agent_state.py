@@ -5,24 +5,17 @@ import re
 import stat
 import tempfile
 from pathlib import Path
+from uuid import UUID
 
 ENVIRONMENT_FILE = Path("environment")
 SECRETS_DIR = Path("secrets")
 SHARED_SECRETS_ENVFILE = SECRETS_DIR / "shared.env"
-AUTHPROXY_ENVFILE = Path("authproxy.env")
-AUTHPROXY_SECRETS_ENVFILE = Path("authproxy_secrets.env")
-# Mounted as a directory into hermes-auth so atomic replacements of the
-# registry are visible to the running proxy (a single-file bind mount pins
-# the old inode).
-AUTHPROXY_DIR = Path("authproxy")
-AUTHPROXY_AGENTS_FILE = AUTHPROXY_DIR / "agents.json"
-LEGACY_AUTHPROXY_AGENTS_FILE = Path("authproxy_agents.json")
+GATEWAY_CONFIG = Path("gateway/gateway.conf")
 AGENTS_DIR = Path("agents")
 AGENTS_HOME_VOLUME = "hermes-agents-home"
 AGENTS_HOME_MOUNT_DIR = "/opt/agents"
 HERMES_RUNTIME_HOME = "/opt/data"
 AGENT_DASHBOARD_SOCKETS_DIR = Path("dashboard-sockets")
-AUTHPROXY_SOCKET_MOUNT_DIR = "/sockets"
 AGENT_PUBLIC_ENVFILE = "agent.env"
 # Derived, never backed up: records what each running unit was last started
 # with so configure-module can leave unchanged agents alone.
@@ -48,7 +41,6 @@ AGENT_DIR_PATTERN = re.compile(r"^\d+$")
 AGENT_SECRETS_ENVFILE_PATTERN = re.compile(r"^(\d+)\.env$")
 AGENT_SECRET_KEY = "HERMES_AGENT_SECRET"
 API_SERVER_SECRET_KEY = "API_SERVER_KEY"
-AUTH_SESSION_SECRET_KEY = "HERMES_AUTH_SESSION_SECRET"
 SMTP_PUBLIC_KEYS = (
     "SMTP_ENABLED",
     "SMTP_HOST",
@@ -175,11 +167,7 @@ def agent_dashboard_socket_name(agent_id):
     return f"agent-{agent_id}.sock"
 
 
-def agent_dashboard_socket_path(agent_id, socket_dir=AUTHPROXY_SOCKET_MOUNT_DIR):
-    return str(Path(socket_dir) / agent_dashboard_socket_name(agent_id))
-
-
-def read_agent_state_report():
+def read_agent_state_report(include_identity=False):
     """Read every agents/<id>/metadata.json and separate valid from broken ones.
 
     Returns ``{"agents": [...], "invalid": [{"directory": "7", "error": "..."}]}``.
@@ -190,7 +178,9 @@ def read_agent_state_report():
     def validate_agent_metadata(agent_data, index):
         # Metadata is written per agent on disk, so validate every record here
         # before the action layer turns it into systemd, route, or env changes.
-        extra_fields = sorted(set(agent_data) - {"id", "name", "role", "status", "allowed_user"})
+        extra_fields = sorted(
+            set(agent_data) - {"id", "name", "role", "status", "allowed_user", "owner_uuid", "owner_domain"}
+        )
         if extra_fields:
             raise ValueError(f"agent at index {index} has unexpected fields: {', '.join(extra_fields)}")
 
@@ -222,13 +212,24 @@ def read_agent_state_report():
 
         allowed_user = raw_allowed_user.strip()
 
-        return {
+        record = {
             "id": agent_id,
             "name": name,
             "role": role,
             "status": status,
             "allowed_user": allowed_user,
         }
+
+        if "owner_uuid" in agent_data or "owner_domain" in agent_data:
+            owner = agent_data.get("owner_uuid")
+            domain = agent_data.get("owner_domain")
+            if not isinstance(owner, str) or str(UUID(owner)) != owner:
+                raise ValueError(f"agent at index {index} has an invalid owner UUID")
+            if not isinstance(domain, str) or not domain or not allowed_user:
+                raise ValueError(f"agent at index {index} has an incomplete owner assignment")
+            if include_identity:
+                record.update(owner_uuid=owner, owner_domain=domain)
+        return record
 
     agents = []
     invalid = []
@@ -318,6 +319,7 @@ def agent_runtime_fingerprint(agent_id, environment=None):
             "metadata": _read_text_or_empty(agent_dir / "metadata.json"),
             "public_env": _read_text_or_empty(agent_dir / AGENT_PUBLIC_ENVFILE),
             "secrets": _read_text_or_empty(SECRETS_DIR / f"{agent_id}.env"),
+            "dashboard": _read_text_or_empty(GATEWAY_CONFIG.parent / "agents" / f"{agent_id}.env"),
             "environment": {key: environment.get(key, "") for key in AGENT_RUNTIME_ENV_KEYS},
         }
     )
@@ -330,9 +332,9 @@ def auth_runtime_fingerprint(environment=None):
 
     return _fingerprint(
         {
-            "env": _read_text_or_empty(AUTHPROXY_ENVFILE),
-            "secrets": _read_text_or_empty(AUTHPROXY_SECRETS_ENVFILE),
-            "agents": _read_text_or_empty(AUTHPROXY_AGENTS_FILE),
+            "config": _read_text_or_empty(GATEWAY_CONFIG),
+            "network": _read_text_or_empty(GATEWAY_CONFIG.parent / "network.env"),
+            "ca": _read_text_or_empty(GATEWAY_CONFIG.parent / "ca.pem"),
             "environment": {key: environment.get(key, "") for key in AUTH_RUNTIME_ENV_KEYS},
         }
     )

@@ -48,7 +48,7 @@ def main():
 
     # The password is merged into the module-wide secrets file, which is the
     # only source sync-agent-runtime projects into each per-agent secrets file.
-    # Never replace the whole file: it also holds the shared auth session secret.
+    # Preserve the other shared keys when updating the SMTP password.
     ensure_private_directory(SECRETS_DIR)
     shared_secrets = read_optional_envfile(SHARED_SECRETS_ENVFILE)
     smtp_password = smtp_settings.get("password") or ""

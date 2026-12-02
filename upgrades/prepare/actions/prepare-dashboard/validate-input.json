@@ -1,0 +1,8 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+        "idp": {"type": "string", "format": "uuid", "description": "NS8 IdP module UUID; omit when there is exactly one provider."}
+    }
+}
