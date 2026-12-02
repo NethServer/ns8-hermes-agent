@@ -150,6 +150,9 @@ Check if one started agent creates one runtime without publishing
     ${home_env_content}    ${rc} =    Run As Module User    podman exec hermes-1 cat /opt/data/.env
     Should Contain    ${soul_content}    Your name is Foo Bar, you are an Hermes Agent that runs on NethServer8
     Should Contain    ${home_env_content}    AGENT_NAME=Foo Bar
+    ${taps}    ${rc} =    Run As Module User    podman exec --user hermes --env HERMES_HOME=/opt/data hermes-1 hermes skills tap list
+    Should Be Equal As Integers    ${rc}    0
+    Should Contain    ${taps}    NethServer/agents
 
 Check if publishing without an allowed user is rejected
     ${output} =    Module Action Should Fail    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"","lets_encrypt":false,"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"start"}]}

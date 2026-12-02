@@ -39,6 +39,10 @@ Open a conversation in the terminal.
 runagent -m hermes-agent1 podman exec -it hermes-1 hermes
 ```
 
+### Use NethServer skills
+
+New agents have the [NethServer skills repository](https://github.com/NethServer/agents) registered as a skill source, called a *tap*. In a Hermes session, run `/skills tap list` to see it. For an existing agent, run `/skills tap add NethServer/agents` to opt in. Install the individual skills you want to use.
+
 ## Publish the dashboard
 
 1. In **Settings**, enter a hostname such as `agents.example.org` under **Agent dashboard virtualhost**. The hostname must resolve to the NS8 node. Select the **Dashboard user domain** and enable **Request a Let's Encrypt certificate** if NS8 should obtain the certificate.

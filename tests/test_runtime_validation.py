@@ -2412,6 +2412,27 @@ class HermesModuleStateTest(unittest.TestCase):
         self.assertIn('ensure_safe_target "${HERMES_HOME}/.env"', seed_script)
         self.assertIn('if [ ! -e "${HERMES_HOME}/.env" ]; then', seed_script)
 
+    def test_prepare_home_sets_default_tap_only_for_new_homes(self):
+        action = runpy.run_path(str(SEED_AGENT_HOME_ACTION_PATH))
+        with tempfile.TemporaryDirectory() as volume:
+            script = action["PREPARE_HOME_SCRIPT"].replace("/opt/agents", volume)
+
+            def prepare_home():
+                subprocess.run(["/bin/sh", "-eu", "-c", script], check=True, env={**os.environ, "AGENT_ID": "1"})
+
+            prepare_home()
+            taps = Path(volume) / "1/skills/.hub/taps.json"
+            self.assertEqual(json.loads(taps.read_text()), {"taps": [{"repo": "NethServer/agents", "path": "skills/"}]})
+
+            custom = '{"taps":[{"repo":"example/skills","path":"skills/"}]}'
+            taps.write_text(custom)
+            prepare_home()
+            self.assertEqual(taps.read_text(), custom)
+
+            taps.unlink()
+            prepare_home()
+            self.assertFalse(taps.exists())
+
     def test_seed_agent_home_script_preserves_existing_files_on_rerun(self):
         with mock.patch("sys.stdin", io.StringIO("{}")):
             seed_action = runpy.run_path(
