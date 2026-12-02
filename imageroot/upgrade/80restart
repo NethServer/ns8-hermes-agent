@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Refresh the complete owner policy and restart services through the configure lock."""
+
+import os
+from pathlib import Path
+
+apply = Path(__file__).resolve().parents[1] / "actions" / "configure-module" / "09apply"
+os.execl(apply, str(apply), "--upgrade")

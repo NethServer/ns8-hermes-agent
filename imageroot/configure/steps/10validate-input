@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -70,12 +71,12 @@ def main():
         if base_virtualhost and not BASE_VIRTUALHOST_PATTERN.fullmatch(base_virtualhost):
             fail("base_virtualhost", "base_virtualhost", request.get("base_virtualhost"), "base_virtualhost_invalid")
     else:
-        base_virtualhost = ""
+        base_virtualhost = os.getenv("BASE_VIRTUALHOST", "").strip().lower()
 
     if "user_domain" in request and not isinstance(request.get("user_domain"), str):
         fail("user_domain", "user_domain", request.get("user_domain"), "user_domain_invalid")
 
-    user_domain = normalize_user_domain(request.get("user_domain"))
+    user_domain = normalize_user_domain(request.get("user_domain", os.getenv("USER_DOMAIN", "")))
 
     if "lets_encrypt" in request and not isinstance(request.get("lets_encrypt"), bool):
         fail("lets_encrypt", "lets_encrypt", request.get("lets_encrypt"), "lets_encrypt_invalid")

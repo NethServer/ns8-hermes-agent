@@ -68,6 +68,12 @@
         <p class="section-description mg-bottom-lg">
           {{ $t("settings.allowed_user_description") }}
         </p>
+        <cv-checkbox
+          v-if="mode === 'edit' && value.allowed_user"
+          :checked="!!value.reassign_owner"
+          :label="$t('settings.reassign_owner')"
+          @change="update('reassign_owner', $event)"
+        />
         <NsInlineNotification
           v-if="domainUsersError"
           kind="warning"

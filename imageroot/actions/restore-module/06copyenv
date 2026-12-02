@@ -8,6 +8,8 @@ import agent
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
 
+from hermes_identity import IDP_ENV, ISSUER_ENV
+
 from action_logging import log_action_failure
 from hermes_agent_state import (
     BASE_VIRTUALHOST_ENV,
@@ -30,6 +32,13 @@ def main():
     original_environment = request.get("environment")
     if not isinstance(original_environment, dict):
         raise ValueError("restore environment is required")
+
+    for key in (IDP_ENV, ISSUER_ENV):
+        value = original_environment.get(key)
+        if value:
+            agent.set_env(key, value)
+        else:
+            agent.unset_env(key)
 
     timezone = (original_environment.get(TIMEZONE_ENV) or TIMEZONE_DEFAULT).strip() or TIMEZONE_DEFAULT
     agent.set_env(TIMEZONE_ENV, timezone)

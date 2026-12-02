@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Rebuild the cloned module's access policy before core starts inherited units."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "pypkg"))
+from hermes_agent_state import write_private_textfile
+
+# Core's 90finalize re-enables all units listed by the source. Our own
+# configure-module now owns enablement on the destination.
+request = json.load(sys.stdin)
+units_path = Path("default-target.clone-module")
+units = units_path.read_text().split()
+write_private_textfile(units_path, " ".join(u for u in units if u != "hermes-auth.service") + "\n")
+
+apply = root / "actions" / "configure-module" / "09apply"
+mode = "--restore" if request.get("replace") is True else "--clone-unpublished"
+os.execl(apply, str(apply), mode)

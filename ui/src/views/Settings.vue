@@ -20,6 +20,16 @@
           />
         </cv-column>
       </cv-row>
+      <cv-row v-if="dashboardStatus === 'setup-required'">
+        <cv-column>
+          <NsInlineNotification
+            kind="warning"
+            :title="$t('settings.dashboard_setup_title')"
+            :description="$t('settings.dashboard_setup_description')"
+            :showCloseButton="false"
+          />
+        </cv-column>
+      </cv-row>
       <cv-row>
         <cv-column>
           <cv-tile light>
@@ -120,6 +130,35 @@
                     :description="error.listUserDomains"
                     :showCloseButton="false"
                   />
+                  <cv-select
+                    v-if="normalizedBaseVirtualhost"
+                    v-model="idp"
+                    :label="$t('settings.identity_provider')"
+                    :invalid-message="error.idp"
+                    :disabled="loading.configureModule || loading.listProviders"
+                    ref="idp"
+                    class="mg-bottom-lg"
+                  >
+                    <cv-select-option value="">
+                      {{ $t("settings.select_provider") }}
+                    </cv-select-option>
+                    <cv-select-option
+                      v-if="
+                        idp &&
+                        !providers.some((provider) => provider.uuid === idp)
+                      "
+                      :value="idp"
+                    >
+                      {{ $t("settings.unavailable_provider") }}
+                    </cv-select-option>
+                    <cv-select-option
+                      v-for="provider in providers"
+                      :key="provider.uuid"
+                      :value="provider.uuid"
+                    >
+                      {{ provider.host }}
+                    </cv-select-option>
+                  </cv-select>
                   <NsToggle
                     value="letsEncrypt"
                     :label="$t('settings.request_le_certificates')"
@@ -398,6 +437,9 @@ import {
 // validation-failed records, mapped to translation keys.
 const ERROR_MESSAGE_KEYS = {
   required: "common.required",
+  owner_identity_changed: "settings.owner_identity_changed",
+  owner_identity_unavailable: "settings.owner_identity_unavailable",
+  owner_account_locked: "settings.owner_account_locked",
   agent_name_invalid: "settings.agent_name_invalid",
   agent_role_invalid: "settings.agent_role_invalid",
   allowed_user_required: "settings.allowed_user_required",
@@ -434,6 +476,9 @@ export default {
       // Fallbacks only: get-configuration publishes the authoritative values.
       maxAgents: FALLBACK_MAX_AGENTS,
       roles: FALLBACK_ROLES.slice(),
+      dashboardStatus: "",
+      idp: "",
+      providers: [],
       userDomains: [],
       domainUsers: [],
       agents: [],
@@ -449,6 +494,7 @@ export default {
       loading: {
         getConfiguration: false,
         configureModule: false,
+        listProviders: false,
         listUserDomains: false,
         listDomainUsers: false,
       },
@@ -456,6 +502,7 @@ export default {
         getConfiguration: "",
         configureModule: "",
         baseVirtualhost: "",
+        idp: "",
         userDomain: "",
         listUserDomains: "",
         listDomainUsers: "",
@@ -590,6 +637,9 @@ export default {
 
       this.baseVirtualhost = normalizeHostname(config.base_virtualhost);
       this.userDomain = normalizeHostname(config.user_domain);
+      this.dashboardStatus = config.dashboard_status || "";
+      this.idp = config.idp || "";
+      this.loadProviders();
       this.letsEncrypt = !!config.lets_encrypt;
       this.isLetsEncryptCurrentlyEnabled = !!config.lets_encrypt;
       this.agents = normalizeAgents(config.agents);
@@ -602,6 +652,16 @@ export default {
     configureModuleValidationFailed(validationErrors) {
       this.loading.configureModule = false;
       const mapped = mapValidationErrors(validationErrors);
+      const providerError = validationErrors.find(
+        (entry) => entry.field === "idp",
+      );
+      this.error.idp = providerError
+        ? this.$t(
+            providerError.error === "identity_provider_required"
+              ? "settings.provider_required"
+              : "settings.provider_unavailable",
+          )
+        : "";
 
       this.error.baseVirtualhost = this.message(mapped.baseVirtualhost);
       this.error.userDomain = this.message(mapped.userDomain);
@@ -615,7 +675,10 @@ export default {
         this.focusElement("userDomain");
       }
 
-      this.error.configureModule = this.$t("error.validation_error");
+      this.error.configureModule =
+        this.error.idp ||
+        this.message(mapped.form.allowedUser) ||
+        this.$t("error.validation_error");
     },
     validateBaseVirtualhost() {
       const value = this.normalizedBaseVirtualhost;
@@ -640,7 +703,13 @@ export default {
     async saveAgents(nextAgents, mode) {
       this.error.baseVirtualhost = "";
       this.error.userDomain = "";
+      this.error.idp = "";
       this.configureMode = mode;
+      if (this.isPublishing && nextAgents.length && !this.idp) {
+        this.error.idp = this.$t("settings.provider_required");
+        this.focusElement("idp");
+        return;
+      }
 
       if (this.hasUnknownRoles) {
         // Saving resubmits the full agent list and the backend would reject
@@ -690,6 +759,7 @@ export default {
           data: {
             base_virtualhost: this.normalizedBaseVirtualhost,
             user_domain: this.normalizeUserDomain(),
+            idp: this.idp,
             lets_encrypt: this.letsEncrypt,
             agents: buildAgentPayload(normalizeAgents(nextAgents)),
           },
@@ -820,6 +890,7 @@ export default {
                 ...agentData,
                 name: trimmedName,
                 role: this.agentForm.role,
+                reassign_owner: this.agentForm.reassign_owner === true,
                 allowed_user: allowedUser,
               }
             : agentData,
@@ -902,6 +973,35 @@ export default {
       this.error.listDomainUsers = "";
       this.clearAllowedUsers();
       this.loadDomainUsers(this.userDomain);
+    },
+    async loadProviders() {
+      const action = "list-oidc-providers";
+      const eventId = this.getUuid();
+      this.loading.listProviders = true;
+      const failed = () => {
+        this.loading.listProviders = false;
+        this.error.idp = this.$t("settings.provider_required");
+      };
+      this.core.$root.$once(`${action}-aborted-${eventId}`, failed);
+      this.core.$root.$once(`${action}-completed-${eventId}`, (_, result) => {
+        this.providers = result.output.providers;
+        this.loading.listProviders = false;
+        if (!this.idp && this.providers.length === 1) {
+          this.idp = this.providers[0].uuid;
+        }
+      });
+      const [error] = await to(
+        this.createModuleTaskForApp(this.instanceName, {
+          action,
+          data: {},
+          extra: {
+            title: this.$t("settings.identity_provider"),
+            isNotificationHidden: true,
+            eventId,
+          },
+        }),
+      );
+      if (error) failed();
     },
     async loadUserDomains() {
       this.loading.listUserDomains = true;

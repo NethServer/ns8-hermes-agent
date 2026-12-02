@@ -1,7 +1,11 @@
-FROM docker.io/alpine:3.21
+FROM docker.io/library/debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 LABEL org.opencontainers.image.title="hermes-agent-socket"
-LABEL org.opencontainers.image.description="Unix socket relay sidecar for Hermes dashboard publishing"
+LABEL org.opencontainers.image.description="Private Unix socket relay for a Hermes dashboard"
 
-RUN apk add --no-cache socat
+RUN apt-get update && apt-get install -y --no-install-recommends haproxy \
+    && rm -rf /var/lib/apt/lists/*
 
-ENTRYPOINT ["/usr/bin/socat"]
+COPY haproxy.cfg /etc/haproxy/haproxy.cfg
+# The module owns /sockets (0770); group 0 maps to its primary rootless group.
+USER haproxy:0
+CMD ["/usr/sbin/haproxy", "-db", "-f", "/etc/haproxy/haproxy.cfg"]

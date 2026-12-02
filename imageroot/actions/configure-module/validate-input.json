@@ -27,6 +27,10 @@
                 }
             ]
         },
+        "idp": {
+            "type": "string",
+            "description": "NS8 IdP module UUID. A sole available provider is selected automatically on first publication."
+        },
         "user_domain": {
             "type": "string",
             "description": "Selected NS8 user domain used to authenticate dashboard logins when shared dashboard publishing is enabled. Leave empty to disable domain-backed dashboard authentication setup."
@@ -76,6 +80,10 @@
                             "start",
                             "stop"
                         ]
+                    },
+                    "reassign_owner": {
+                        "type": "boolean",
+                        "description": "Explicitly assign the agent to a replacement directory account with the same username."
                     },
                     "allowed_user": {
                         "type": "string",

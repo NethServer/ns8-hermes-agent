@@ -9,7 +9,7 @@ user-invocable: true
 
 1. Use the requested tag or digest. For a request to find the latest upstream image, verify it in the upstream registry or release sources in the [Hermes resource map](../../../HERMES_RESOURCE_MAP.md).
 2. Update the `FROM` line in the [wrapper Containerfile](../../../containers/hermes/Containerfile) and the matching assertion in the [runtime test](../../../tests/test_runtime_validation.py). Link documentation to the Containerfile for the current pin.
-3. Check that the new image still supplies the `hermes` user, dispatcher and s6 init, virtual environment under `/opt/hermes/.venv`, dashboard build sources, and writable home at runtime. Inspect [home seeding](../../../imageroot/actions/configure-module/75seed-agent-home) and [ownership repair](../../../imageroot/bin/ensure-agent-home-ownership) if the image layout or permissions change.
+3. Check that the new image still supplies the `hermes` user, dispatcher and s6 init, Python runtime selected by `HERMES_PYTHON`, prebuilt dashboard assets, and writable home at runtime. Inspect [home seeding](../../../imageroot/configure/steps/75seed-agent-home) and [ownership repair](../../../imageroot/bin/ensure-agent-home-ownership) if the image layout or permissions change.
 4. From the repository root, run the focused check below. Build the wrapper and exercise affected runtime behavior when a compatibility assumption changes. Update documentation for any resulting change in behavior.
 
 ```bash

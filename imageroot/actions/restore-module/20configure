@@ -1,52 +1,42 @@
 #!/usr/bin/env python3
+"""A non-replacing restore cannot take over a surviving installation's hostname."""
 
 import json
 import os
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import agent
-import agent.tasks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
+from hermes_routes import hostname_routes
 
-from action_logging import describe_task_failure, log_action_failure
-from hermes_agent_state import (
-    BASE_VIRTUALHOST_ENV,
-    LETS_ENCRYPT_ENV,
-    USER_DOMAIN_ENV,
-    env_to_bool,
-    read_agents_from_state,
-)
+from hermes_agent_state import shared_route_instance_name
 
 
-def main():
-    json.load(sys.stdin)
+def may_publish(request):
+    if request.get("replace") is True or not request["environment"].get("BASE_VIRTUALHOST"):
+        return True
+    # Core embeds the source module UUID in the backup environment and
+    # also uses it as the final component of the backup path.
+    source = request["environment"].get("MODULE_UUID") or Path(request.get("path", "")).name
+    try:
+        source = str(UUID(source))
+    except (ValueError, TypeError):
+        return False
 
-    configure_request = {
-        "base_virtualhost": (os.getenv(BASE_VIRTUALHOST_ENV) or "").strip().lower(),
-        "user_domain": (os.getenv(USER_DOMAIN_ENV) or "").strip().lower(),
-        "lets_encrypt": env_to_bool(os.getenv(LETS_ENCRYPT_ENV)),
-        "agents": read_agents_from_state(),
-    }
+    registered = agent.redis_connect().hgetall("cluster/module_uuid")
+    destination = os.environ["MODULE_ID"]
+    if any(mid != destination and uid.lower() == source for mid, uid in registered.items()):
+        return False
 
-    configure_retval = agent.tasks.run(
-        agent_id=os.environ["AGENT_ID"],
-        action="configure-module",
-        data=configure_request,
-    )
-    error_message = "The configure-module subtask failed!"
-    if configure_retval["exit_code"] != 0:
-        error_message = describe_task_failure("restore-module configure-module subtask", configure_retval)
-    agent.assert_exp(
-        configure_retval["exit_code"] == 0,
-        error_message,
-    )
+    traefik = agent.resolve_agent_id("traefik@node")
+    owners = hostname_routes(traefik, request["environment"]["BASE_VIRTUALHOST"])
+    return owners is not None and owners <= {shared_route_instance_name(destination)}
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as error:
-        log_action_failure("restore-module/20configure", error)
-        raise
+    apply = Path(__file__).resolve().parents[2] / "actions" / "configure-module" / "09apply"
+    mode = "--restore" if may_publish(json.load(sys.stdin)) else "--clone-unpublished"
+    os.execl(apply, str(apply), mode)

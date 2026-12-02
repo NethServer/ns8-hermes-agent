@@ -10,6 +10,14 @@ import agent
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
 
+from gateway_lifecycle import (
+    activate_gateway,
+    close_gateway,
+    remove_legacy_gateway_files,
+    wait_for_backends,
+    wait_for_gateway,
+)
+
 from action_logging import log_action_failure
 from hermes_agent_state import (
     BASE_VIRTUALHOST_PREVIOUS_ENV,
@@ -87,7 +95,7 @@ def reconcile_auth(required, previous_fingerprint):
     run(["systemctl", "--user", "enable", "hermes-auth.service"])
     fingerprint = auth_runtime_fingerprint()
     if previous_fingerprint == fingerprint and is_active("hermes-auth.service"):
-        note("auth proxy inputs unchanged, leaving hermes-auth.service running")
+        note("gateway inputs unchanged, leaving hermes-auth.service running")
         return fingerprint
 
     run(["systemctl", "--user", "stop", "hermes-auth.service"], check=False)
@@ -105,7 +113,18 @@ def main():
         reconcile_agent(agent_data, previous["agents"], next_fingerprints["agents"])
 
     required = auth_required((os.getenv("BASE_VIRTUALHOST") or "").strip().lower(), desired_agents)
-    next_fingerprints["auth"] = reconcile_auth(required, previous["auth"])
+    if required:
+        try:
+            wait_for_backends(desired_agents)
+            activate_gateway()
+            next_fingerprints["auth"] = reconcile_auth(True, previous["auth"])
+            wait_for_gateway()
+        except Exception:
+            close_gateway()
+            raise
+    else:
+        reconcile_auth(False, previous["auth"])
+    remove_legacy_gateway_files()
 
     write_runtime_fingerprints(next_fingerprints)
 

@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prepare" / "pypkg"))
+from hermes_upgrade import prepare_dashboard
+
+json.dump(prepare_dashboard(json.load(sys.stdin).get("idp")), sys.stdout)

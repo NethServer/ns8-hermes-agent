@@ -72,10 +72,12 @@ buildah add "${container}" imageroot /imageroot
 buildah add "${container}" ui/dist /ui
 # Setup the entrypoint and set a rootless container
 buildah config --entrypoint=/ \
-    --label="org.nethserver.authorizations=cluster:accountconsumer traefik@node:routeadm node:portsadm" \
+    --label="org.nethserver.authorizations=cluster:accountconsumer traefik@node:routeadm node:portsadm idp@any:clientadm" \
     --label="org.nethserver.tcp-ports-demand=1" \
     --label="org.nethserver.rootfull=0" \
     --label="org.nethserver.images=${component_images[*]}" \
+    --label="org.nethserver.hermes.dashboard=oidc" \
+    --label="org.nethserver.min-from=0.10.0" \
     --label="org.nethserver.min-core=3.20.1" \
     "${container}"
 # Commit the image

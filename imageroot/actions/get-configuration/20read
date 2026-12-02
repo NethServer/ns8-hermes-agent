@@ -7,10 +7,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pypkg"))
 
+from hermes_identity import IDP_ENV
+
 from action_logging import log_action_failure
 from hermes_agent_state import (
     ALLOWED_ROLES,
     BASE_VIRTUALHOST_ENV,
+    GATEWAY_CONFIG,
     LETS_ENCRYPT_ENV,
     MAX_AGENTS,
     USER_DOMAIN_ENV,
@@ -27,9 +30,15 @@ def main():
     for entry in report["invalid"]:
         print(f"get-configuration: ignoring agents/{entry['directory']}: {entry['error']}", file=sys.stderr)
 
+    host = (os.getenv(BASE_VIRTUALHOST_ENV) or "").strip().lower()
+    dashboard_status = "headless"
+    if host and (report["agents"] or report["invalid"]):
+        dashboard_status = "ready" if GATEWAY_CONFIG.is_file() else "setup-required"
     json.dump(
         {
-            "base_virtualhost": (os.getenv(BASE_VIRTUALHOST_ENV) or "").strip().lower(),
+            "base_virtualhost": host,
+            "dashboard_status": dashboard_status,
+            "idp": os.getenv(IDP_ENV, ""),
             "user_domain": (os.getenv(USER_DOMAIN_ENV) or "").strip().lower(),
             "lets_encrypt": env_to_bool(os.getenv(LETS_ENCRYPT_ENV)),
             "agents": report["agents"],

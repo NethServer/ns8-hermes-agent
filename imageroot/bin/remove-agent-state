@@ -69,6 +69,8 @@ def remove_agent_state(agent_id):
     if agent_secrets_path.exists():
         agent_secrets_path.unlink()
 
+    (Path("gateway/agents") / f"{agent_id}.env").unlink(missing_ok=True)
+
     dashboard_socket_path = AGENT_DASHBOARD_SOCKETS_DIR / agent_dashboard_socket_name(agent_id)
     if dashboard_socket_path.exists() or dashboard_socket_path.is_symlink():
         dashboard_socket_path.unlink()

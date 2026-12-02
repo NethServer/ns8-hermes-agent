@@ -1,0 +1,5 @@
+# Inherit the stable module, its legacy dashboard, its UI, and its three image labels.
+FROM ghcr.io/nethserver/hermes-agent:0.9.1@sha256:08bf633765d18899faeb2236eac62490368461e6e1bab0d66d7f8c4ff11aa1df
+LABEL org.nethserver.authorizations="cluster:accountconsumer traefik@node:routeadm node:portsadm idp@any:clientadm"
+COPY upgrades/prepare/actions/ /imageroot/actions/
+COPY imageroot/pypkg/hermes_agent_state.py imageroot/pypkg/hermes_user_domain.py imageroot/pypkg/hermes_identity.py imageroot/pypkg/hermes_upgrade.py /imageroot/prepare/pypkg/

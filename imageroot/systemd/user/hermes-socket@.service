@@ -27,11 +27,12 @@ ExecStart=runagent /usr/bin/podman run \
 		--cgroups=no-conmon \
 		--pod hermes-pod-%i \
 		--volume %S/state/dashboard-sockets:/sockets:z \
+		--env HERMES_AGENT_ID=%i \
+		--cap-drop=ALL \
+		--security-opt=no-new-privileges \
+		--read-only \
 		--tz=${TIMEZONE} \
-		${HERMES_AGENT_SOCKET_IMAGE} \
-		-d \
-		UNIX-LISTEN:/sockets/agent-%i.sock,fork,unlink-early,mode=0660 \
-		TCP-CONNECT:127.0.0.1:9120
+		${HERMES_AGENT_SOCKET_IMAGE}
 ExecStop=/usr/bin/podman stop --ignore --time 10 hermes-socket-%i
 ExecStopPost=-/usr/bin/podman rm --force hermes-socket-%i
 TimeoutStopSec=70

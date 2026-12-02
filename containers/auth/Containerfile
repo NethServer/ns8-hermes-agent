@@ -1,19 +1,14 @@
-FROM docker.io/python:3.12-slim
+FROM docker.io/library/debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 LABEL org.opencontainers.image.title="hermes-agent-auth"
-LABEL org.opencontainers.image.description="Authentication proxy for Hermes dashboard publishing"
+LABEL org.opencontainers.image.description="Apache OpenID Connect gateway for private Hermes dashboards"
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        apache2-bin ca-certificates libapache2-mod-auth-openidc \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /etc/hermes /srv/hermes
 
-RUN pip install --no-cache-dir \
-    aiohttp==3.12.13 \
-    fastapi==0.115.12 \
-    httpx==0.28.1 \
-    itsdangerous==2.2.0 \
-    ldap3==2.9.1 \
-    uvicorn[standard]==0.34.2
-
-WORKDIR /app
-COPY authproxy.py /app/authproxy.py
-
-CMD ["python", "/app/authproxy.py"]
+COPY apache2.conf /etc/apache2/apache2.conf
+COPY identity.shtml signed-out.html health /srv/hermes/
+USER www-data
+EXPOSE 9119
+CMD ["apache2", "-DFOREGROUND"]

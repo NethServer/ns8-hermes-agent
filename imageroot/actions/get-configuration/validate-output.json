@@ -9,6 +9,8 @@
     "required": [
         "base_virtualhost",
         "user_domain",
+        "idp",
+        "dashboard_status",
         "lets_encrypt",
         "agents",
         "roles",
@@ -16,6 +18,14 @@
         "invalid_agents"
     ],
     "properties": {
+        "idp": {
+            "type": "string"
+        },
+        "dashboard_status": {
+            "type": "string",
+            "enum": ["headless", "ready", "setup-required"],
+            "description": "Whether the instance is unpublished, has an installed gateway policy, or needs dashboard configuration."
+        },
         "roles": {
             "description": "Roles accepted by configure-module, in display order.",
             "type": "array",
