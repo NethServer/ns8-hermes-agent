@@ -296,3 +296,35 @@ Check if hermes-agent can be removed cleanly
     ${rc} =    Execute Command    remove-module --no-preserve ${ldap_id}
     ...    return_rc=True  return_stdout=False
     Should Be Equal As Integers    ${rc}    0
+
+Check if an older headless agent upgrades with its home
+    ${output}    ${rc} =    Execute Command    add-module ghcr.io/nethserver/hermes-agent:0.9.2-testing.1 1
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}    0    ${output}
+    ${created} =    Evaluate    ast.literal_eval($output)    ast
+    ${fixture} =    Set Variable    ${created['module_id']}
+    Should Match Regexp    ${fixture}    ^hermes-agent[0-9]+$
+    TRY
+        Run Module Action    ${fixture}    configure-module    {"base_virtualhost":"","user_domain":"","lets_encrypt":false,"agents":[{"id":1,"name":"Upgrade Fixture","role":"developer","status":"start"}]}
+        ${version} =    Execute Command    runagent -m ${fixture} podman exec hermes-1 hermes --version
+        Should Contain    ${version}    Hermes Agent v0.21.5
+        ${rc} =    Execute Command    runagent -m ${fixture} podman exec --user hermes hermes-1 sh -c 'echo ns8-upgrade-fixture >> /opt/data/SOUL.md'
+        ...    return_rc=True    return_stdout=False
+        Should Be Equal As Integers    ${rc}    0
+        ${output}    ${rc} =    Execute Command    update-module ${IMAGE_URL} ${fixture}
+        ...    return_rc=True
+        Should Be Equal As Integers    ${rc}    0    ${output}
+        ${version}    ${rc} =    Execute Command    runagent -m ${fixture} podman exec hermes-1 hermes --version    return_rc=True
+        Should Be Equal As Integers    ${rc}    0
+        Should Contain    ${version}    Hermes Agent v
+        Should Not Contain    ${version}    Hermes Agent v0.21.5
+        ${runtime_output} =    Run Module Action    ${fixture}    get-agent-runtime    {}
+        ${runtime} =    Evaluate    json.loads($runtime_output)    json
+        Should Be Equal    ${runtime['agents'][0]['runtime_status']}    start
+        ${rc} =    Execute Command    runagent -m ${fixture} podman exec --user hermes hermes-1 grep -Fxq ns8-upgrade-fixture /opt/data/SOUL.md
+        ...    return_rc=True    return_stdout=False
+        Should Be Equal As Integers    ${rc}    0
+    FINALLY
+        ${rc} =    Execute Command    remove-module --no-preserve ${fixture}    return_rc=True    return_stdout=False
+        Should Be Equal As Integers    ${rc}    0
+    END
