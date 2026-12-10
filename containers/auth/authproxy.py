@@ -118,6 +118,7 @@ class HermesSession:
     cookies: httpx.Cookies = field(default_factory=lambda: httpx.Cookies())
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     signed_in: bool = False
+    generation: int = 0
 
 
 class DiscardCookies(DefaultCookiePolicy):
@@ -937,6 +938,8 @@ def store_native_cookies(native, response, public_request):
 
 
 async def native_sign_in(request, target, prefix, browser):
+    if browser.closed.is_set():
+        return None
     native = browser.interfaces.setdefault(prefix, HermesSession())
     async with native.lock:
         if browser.closed.is_set():
@@ -961,7 +964,10 @@ async def native_sign_in(request, target, prefix, browser):
             return None
         store_native_cookies(native, response, public_cookie_request("POST", prefix, path))
         native.signed_in = bool(native.cookies)
-        return native if native.signed_in else None
+        if not native.signed_in:
+            return None
+        native.generation += 1
+        return native
 
 
 async def close_browser_session(browser):
@@ -1067,15 +1073,30 @@ async def open_upstream_response(upstream_client, method, url, headers, content)
     return await upstream_client.send(upstream_request, stream=True)
 
 
-async def proxy_to_agent(agent_record, request, authenticated_username="", browser=None, dashboard_chunk=False):
+def native_login_redirect(response, prefix):
+    if response.status_code not in {302, 303, 307, 308}:
+        return False
+    location = response.headers.get("location", "")
+    return location.partition("?")[0] == prefix + LOGIN_PATH
+
+
+async def proxy_to_agent(
+    agent_record, request, authenticated_username="", browser=None, dashboard_chunk=False, retry_login=True
+):
     upstream_url = upstream_request_url(agent_record, request)
     assigned_agent = agent_record
+    safe_request = request.method in {"GET", "HEAD"}
+    fallback_to_dashboard = False
     if browser is not None:
         path = request.url.path
         if dashboard_chunk:
             path = DASHBOARD_PREFIX + path
         agent_record, prefix, path = interface_target(agent_record, path)
         upstream_url = upstream_interface_url(agent_record, path, request.url.query)
+        # Some dashboard chunks use absolute URLs even under /dashboard.
+        fallback_to_dashboard = (
+            not prefix and safe_request and DASHBOARD_PREFIX in browser.interfaces and DASHBOARD_CHUNK.fullmatch(path)
+        )
     upstream_client = upstream_client_for_agent(request, agent_record)
 
     log_debug_event(
@@ -1091,10 +1112,13 @@ async def proxy_to_agent(agent_record, request, authenticated_username="", brows
             headers = upstream_headers(request, authenticated_username=authenticated_username)
         else:
             native = await native_sign_in(request, agent_record, prefix, browser)
-            if native is None:
-                return upstream_unavailable_response()
             if browser.expires <= time.monotonic() or read_session(request, load_config()) is None:
                 return unauthorized_response()
+            if native is None:
+                if fallback_to_dashboard:
+                    return await proxy_to_agent(assigned_agent, request, browser=browser, dashboard_chunk=True)
+                return upstream_unavailable_response()
+            generation = native.generation
             public_request = public_cookie_request(request.method, prefix, path)
             native.cookies.set_cookie_header(public_request)
             headers = native_headers(request, prefix)
@@ -1114,6 +1138,8 @@ async def proxy_to_agent(agent_record, request, authenticated_username="", brows
             agent_id=str(agent_record.agent_id),
             detail=exc.__class__.__name__,
         )
+        if fallback_to_dashboard:
+            return await proxy_to_agent(assigned_agent, request, browser=browser, dashboard_chunk=True)
         return upstream_unavailable_response()
 
     # Stream the body through instead of buffering it: dashboards use
@@ -1121,20 +1147,24 @@ async def proxy_to_agent(agent_record, request, authenticated_username="", brows
     # the upstream closed the connection or the 60 s timeout hit.
     headers = response_headers(upstream_response, agent_record.upstream_origin, native=browser is not None)
     if browser is not None:
-        store_native_cookies(native, upstream_response, public_request)
-        # Some dashboard chunks are preloaded using absolute URLs even when the
-        # dashboard is mounted at a prefix. Both bundles have hashed filenames.
-        if (
-            upstream_response.status_code == 404
-            and not prefix
-            and DASHBOARD_PREFIX in browser.interfaces
-            and request.method in {"GET", "HEAD"}
-            and DASHBOARD_CHUNK.fullmatch(path)
-        ):
+        login_redirect = native_login_redirect(upstream_response, prefix)
+        if native.generation == generation:
+            if login_redirect or upstream_response.status_code == 401:
+                # Another request may already have signed in since these cookies were sent.
+                native.signed_in = False
+                native.cookies.clear()
+            elif native.signed_in:
+                store_native_cookies(native, upstream_response, public_request)
+        if fallback_to_dashboard and upstream_response.status_code in {404, 502, 503, 504}:
             await upstream_response.aclose()
             return await proxy_to_agent(assigned_agent, request, browser=browser, dashboard_chunk=True)
-        if upstream_response.status_code == 401:
-            native.signed_in = False
+        if login_redirect:
+            await upstream_response.aclose()
+            if safe_request and retry_login:
+                return await proxy_to_agent(
+                    assigned_agent, request, browser=browser, dashboard_chunk=dashboard_chunk, retry_login=False
+                )
+            return upstream_unavailable_response()
         headers["Cache-Control"] = "no-store"
     return StreamingResponse(
         upstream_response.aiter_raw() if browser is None else stream_while_signed_in(browser, upstream_response),
@@ -1352,7 +1382,7 @@ async def revoke_browser_session(request, config):
     record = config.agents_by_id.get(browser.agent_id)
     if record is None or record.allowed_user != browser.username or config.user_domain != browser.user_domain:
         return
-    for prefix, native in browser.interfaces.items():
+    for prefix, native in list(browser.interfaces.items()):
         target, _, _ = interface_target(record, prefix)
         logical = public_cookie_request("POST", prefix, NATIVE_LOGOUT_PATH)
         async with native.lock:
