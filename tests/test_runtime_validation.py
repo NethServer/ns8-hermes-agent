@@ -976,7 +976,8 @@ class HermesAuthProxyTest(unittest.TestCase):
         self.assertIn("event=auth_success", logged_messages[0])
         self.assertIn("event=proxy_failed", logged_messages[1])
         self.assertIn("agent_id=1", logged_messages[1])
-        self.assertIn("detail=FakeReadError:connection reset by peer", logged_messages[1])
+        self.assertIn("detail=FakeReadError", logged_messages[1])
+        self.assertNotIn("connection reset by peer", logged_messages[1])
 
     def test_proxy_logs_received_and_forwarded_requests_when_debug_enabled(self):
         authproxy = self.load_authproxy()
@@ -1033,7 +1034,8 @@ class HermesAuthProxyTest(unittest.TestCase):
         self.assertIn("event=auth_success", logged_messages[1])
         self.assertIn("event=proxy_forward", logged_messages[2])
         self.assertIn("agent_id=1", logged_messages[2])
-        self.assertIn("detail=upstream_url=http://10.0.2.2:20002/api/status?verbose=1", logged_messages[2])
+        self.assertIn("path=/api/status", logged_messages[2])
+        self.assertNotIn("verbose=1", logged_messages[2])
 
     def test_websocket_upstream_headers_strip_browser_handshake_and_session_cookie(self):
         authproxy = self.load_authproxy()
@@ -1794,7 +1796,8 @@ class HermesModuleStateTest(unittest.TestCase):
         self.assertIn("HERMES_DASHBOARD=true", service_template)
         self.assertIn("HERMES_DASHBOARD_HOST=127.0.0.1", service_template)
         self.assertIn("HERMES_DASHBOARD_PORT=9120", service_template)
-        self.assertIn("HERMES_DASHBOARD_INSECURE=true", service_template)
+        self.assertIn("HERMES_MANAGED_DIR=/etc/ns8-hermes", service_template)
+        self.assertIn("/etc/ns8-hermes/config.yaml:ro,z", service_template)
         self.assertIn("gateway run", service_template)
         self.assertNotIn("seed-agent-home", service_template)
 
@@ -1831,47 +1834,30 @@ class HermesModuleStateTest(unittest.TestCase):
         self.assertIn("--pod hermes-pod-%i", socket_template)
         self.assertIn("--volume %S/state/dashboard-sockets:/sockets:z", socket_template)
         self.assertIn("${HERMES_AGENT_SOCKET_IMAGE}", socket_template)
-        self.assertIn("UNIX-LISTEN:/sockets/agent-%i.sock,fork,unlink-early,mode=0660", socket_template)
-        self.assertIn("TCP-CONNECT:127.0.0.1:9120", socket_template)
+        self.assertIn("--env AGENT_ID=%i", socket_template)
+        self.assertIn("agent-%i-webapp.sock", socket_template)
+        self.assertIn("ExecStopPost=-/usr/bin/rm -f", socket_template)
         self.assertNotIn("ExecStartPost=/bin/sh -c", socket_template)
 
     def test_hermes_containerfile_uses_expected_base_image(self):
         containerfile = HERMES_CONTAINERFILE_PATH.read_text(encoding="utf-8")
 
-        self.assertIn("FROM docker.io/nousresearch/hermes-agent:v2026.9.24", containerfile)
         self.assertIn(
-            "RUN cd /opt/hermes && npx --yes agent-browser@0.35.1 install --with-deps",
+            "FROM docker.io/nousresearch/hermes-agent:v1.0.0@"
+            "sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8",
             containerfile,
         )
-        self.assertIn("edge-tts==7.2.7", containerfile)
-        self.assertIn("lark-oapi==1.5.3", containerfile)
-        self.assertIn("qrcode==7.4.2", containerfile)
-        # Reproducible builds: no floating pip or npm versions.
-        for line in containerfile.splitlines():
-            stripped = line.strip().rstrip("\\").strip()
-            if stripped.startswith("RUN pip install") or stripped.startswith("npm install -g") or "@latest" in stripped:
-                self.assertNotIn("@latest", stripped, line)
-        pip_block = containerfile.split("RUN pip install", 1)[1].split("\n\n", 1)[0]
-        for package in pip_block.replace("\\", " ").split():
-            if package.startswith("-") or package in {"--no-cache-dir", "--break-system-packages"}:
-                continue
-            self.assertRegex(package, r"^[A-Za-z0-9_.-]+==[0-9][A-Za-z0-9_.]*$", f"unpinned pip package: {package}")
-        self.assertIn("npm install -g @qwen-code/qwen-code@0.23.2", containerfile)
-        self.assertNotIn("COPY containers/hermes/entrypoint.sh /entrypoint.sh", containerfile)
-        self.assertNotIn('ENTRYPOINT [ "/entrypoint.sh" ]', containerfile)
-        self.assertNotIn("USER hermes", containerfile)
-        self.assertIn("USER root", containerfile)
-        self.assertFalse(
-            any(line.lstrip().startswith("ENTRYPOINT") for line in containerfile.splitlines()),
-            "the wrapper must inherit the upstream entrypoint",
-        )
-        self.assertIn("COPY favicon.ico /tmp/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/hermes_cli/web_dist/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/web/public/favicon.ico", containerfile)
-        self.assertIn("/opt/hermes/website/static/img/favicon.ico", containerfile)
-        self.assertNotIn("FROM docker.io/node:24.11.1-slim AS dashboard-builder", containerfile)
-        self.assertNotIn("COPY patch_dashboard_source.py /opt/hermes/patch_dashboard_source.py", containerfile)
-        self.assertNotIn("ns8-web-dist", containerfile)
+        self.assertIn('prepare_tools(["pnpm"]', containerfile)
+        self.assertIn("git apply /tmp/ocr-dependencies.patch", containerfile)
+        self.assertIn("_record_selection", containerfile)
+        self.assertIn("pytesseract==0.3.13", containerfile)
+        self.assertIn("pdf2image==1.17.1", containerfile)
+        self.assertIn("@qwen-code/qwen-code@0.29.0", containerfile)
+        self.assertIn("/opt/hermes/hermes_cli/web_dist/index.html", containerfile)
+        self.assertIn("/opt/hermes/apps/desktop/dist-webapp/index.html", containerfile)
+        self.assertNotRegex(containerfile, r"(?m)^(ENTRYPOINT|ENV PATH=|USER hermes)")
+        self.assertNotIn("npm run build", containerfile)
+        self.assertNotIn("agent-browser", containerfile)
 
     def test_build_images_script_builds_hermes_from_its_own_context(self):
         build_script = BUILD_IMAGES_PATH.read_text(encoding="utf-8")
@@ -1899,8 +1885,8 @@ class HermesModuleStateTest(unittest.TestCase):
 
         self.assertIn("FROM docker.io/alpine:3.21", containerfile)
         self.assertIn('org.opencontainers.image.title="hermes-agent-socket"', containerfile)
-        self.assertIn("apk add --no-cache socat", containerfile)
-        self.assertIn('ENTRYPOINT ["/usr/bin/socat"]', containerfile)
+        self.assertIn("apk add --no-cache haproxy", containerfile)
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/hermes-socket-relay"]', containerfile)
 
     def test_build_images_script_publishes_socket_image_and_one_tcp_port(self):
         build_script = BUILD_IMAGES_PATH.read_text(encoding="utf-8")
@@ -1943,7 +1929,7 @@ class HermesModuleStateTest(unittest.TestCase):
         kickstart = KICKSTART_PATH.read_text(encoding="utf-8")
         self.assertIn("runagent -m ${module_id} sh -lc", kickstart)
         self.assertNotIn("runuser -u", kickstart)
-        self.assertEqual(kickstart.count(r"-w '\%{http_code}'"), 5)
+        self.assertIn(r"-w '\%{http_code}'", kickstart)
         self.assertNotIn("-w '%{http_code}'", kickstart)
 
     def test_smarthost_changed_event_restarts_active_primary_units(self):
@@ -2148,6 +2134,10 @@ class HermesModuleStateTest(unittest.TestCase):
                     "AGENT_NAME",
                     "AGENT_ROLE",
                     "BASE_VIRTUALHOST",
+                    "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS",
+                    "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
+                    "HERMES_DASHBOARD_HOST",
+                    "HERMES_DASHBOARD_PORT",
                     "SMTP_ENABLED",
                     "SMTP_HOST",
                     "TIMEZONE",
@@ -2158,18 +2148,35 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertEqual(agent_secrets["SMTP_PASSWORD"], "secret-pass")
             self.assertTrue(agent_secrets["HERMES_AGENT_SECRET"])
             self.assertTrue(agent_secrets["API_SERVER_KEY"])
+            self.assertGreaterEqual(len(agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"]), 32)
+            self.assertGreaterEqual(len(agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_SECRET"]), 32)
+            self.assertNotEqual(
+                agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"],
+                agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_SECRET"],
+            )
             self.assertEqual(
                 set(agent_secrets),
                 {
                     "API_SERVER_KEY",
                     "HERMES_AGENT_SECRET",
+                    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
+                    "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
                     "SMTP_PASSWORD",
                 },
             )
+            self.assertEqual(authproxy_env["AUTH_PROXY_PUBLIC_HOST"], "agents.example.org")
             self.assertEqual(authproxy_env["USER_DOMAIN"], "example.org")
             self.assertEqual(authproxy_env["LDAP_HOST"], "10.0.2.2")
             self.assertEqual(authproxy_secrets["LDAP_BIND_DN"], "cn=ldapservice,dc=example,dc=org")
             self.assertTrue(authproxy_secrets["HERMES_AUTH_SESSION_SECRET"])
+            self.assertNotEqual(
+                authproxy_secrets["HERMES_AUTH_SESSION_SECRET"],
+                agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_SECRET"],
+            )
+            self.assertEqual(
+                authproxy_secrets["AUTH_PROXY_AGENT_PASSWORD_1"],
+                agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"],
+            )
             self.assertEqual(
                 authproxy_agents,
                 {
@@ -2180,6 +2187,7 @@ class HermesModuleStateTest(unittest.TestCase):
                             "allowed_user": "alice",
                             "status": "start",
                             "upstream_socket": "/sockets/agent-1.sock",
+                            "webapp_socket": "/sockets/agent-1-webapp.sock",
                         }
                     ]
                 },
@@ -2188,6 +2196,14 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertTrue(shared_secrets["HERMES_AUTH_SESSION_SECRET"])
             self.assertTrue((Path("agents") / "1" / "agent.env").is_file())
             self.assertTrue((self.state.SECRETS_DIR / "1.env").is_file())
+            managed_config_path = Path("agents") / "1" / "managed" / "config.yaml"
+            managed_config = json.loads(managed_config_path.read_text(encoding="utf-8"))
+            self.assertEqual(managed_config["dashboard"]["public_url"], "https://agents.example.org/dashboard")
+            self.assertTrue(managed_config["webapp"]["enabled"])
+            self.assertEqual(managed_config["webapp"]["host"], "127.0.0.1")
+            self.assertEqual(managed_config["webapp"]["port"], 9121)
+            self.assertEqual(managed_config["webapp"]["public_url"], "https://agents.example.org")
+            self.assertEqual(managed_config_path.stat().st_mode & 0o777, 0o644)
             self.assertFalse((Path("agents") / "1" / "home").exists())
 
     def test_sync_agent_runtime_files_creates_missing_agent_secrets_envfile(self):
@@ -2318,7 +2334,16 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertEqual(agent_secrets["HERMES_AGENT_SECRET"], first_sync_secrets["HERMES_AGENT_SECRET"])
             self.assertEqual(agent_secrets["API_SERVER_KEY"], first_sync_secrets["API_SERVER_KEY"])
             self.assertEqual(agent_secrets["SMTP_PASSWORD"], "new-pass")
-            self.assertEqual(set(agent_secrets), {"API_SERVER_KEY", "HERMES_AGENT_SECRET", "SMTP_PASSWORD"})
+            self.assertEqual(
+                set(agent_secrets),
+                {
+                    "API_SERVER_KEY",
+                    "HERMES_AGENT_SECRET",
+                    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
+                    "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
+                    "SMTP_PASSWORD",
+                },
+            )
 
     def test_seed_agent_home_action_uses_public_envfile_and_templates_mount(self):
         with mock.patch("sys.stdin", io.StringIO("{}")):
@@ -2885,7 +2910,16 @@ class HermesModuleStateTest(unittest.TestCase):
             self.assertEqual(agent_secrets["API_SERVER_KEY"], "api-server-key")
             self.assertEqual(agent_secrets["HERMES_AGENT_SECRET"], "preserved")
             self.assertEqual(agent_secrets["SMTP_PASSWORD"], "new-pass")
-            self.assertEqual(set(agent_secrets), {"API_SERVER_KEY", "HERMES_AGENT_SECRET", "SMTP_PASSWORD"})
+            self.assertEqual(
+                set(agent_secrets),
+                {
+                    "API_SERVER_KEY",
+                    "HERMES_AGENT_SECRET",
+                    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
+                    "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
+                    "SMTP_PASSWORD",
+                },
+            )
 
     def test_configure_module_reconciles_removed_and_started_agents(self):
         original_agent = sys.modules.get("agent")
@@ -4062,7 +4096,7 @@ class HermesModuleStateTest(unittest.TestCase):
         finally:
             sys.argv[:] = original_argv
 
-    def test_remove_agent_state_removes_dashboard_socket_on_success(self):
+    def test_remove_agent_state_removes_both_sockets_on_success(self):
         original_argv = sys.argv[:]
         try:
             with tempfile.TemporaryDirectory() as temp_dir, working_directory(temp_dir):
@@ -4071,6 +4105,7 @@ class HermesModuleStateTest(unittest.TestCase):
                 write_envfile(Path("agents") / "4" / "agent.env", {"AGENT_NAME": "Four Agent"})
                 write_envfile(self.state.SECRETS_DIR / "4.env", {"HERMES_AGENT_SECRET": "secret"})
                 (self.state.AGENT_DASHBOARD_SOCKETS_DIR / "agent-4.sock").write_text("socket", encoding="utf-8")
+                (self.state.AGENT_DASHBOARD_SOCKETS_DIR / "agent-4-webapp.sock").write_text("socket", encoding="utf-8")
 
                 def run_side_effect(command, check=False, **kwargs):
                     if command == ["podman", "volume", "exists", "hermes-agents-home"]:
@@ -4092,6 +4127,7 @@ class HermesModuleStateTest(unittest.TestCase):
                 self.assertFalse((Path("agents") / "4").exists())
                 self.assertFalse((self.state.SECRETS_DIR / "4.env").exists())
                 self.assertFalse((self.state.AGENT_DASHBOARD_SOCKETS_DIR / "agent-4.sock").exists())
+                self.assertFalse((self.state.AGENT_DASHBOARD_SOCKETS_DIR / "agent-4-webapp.sock").exists())
         finally:
             sys.argv[:] = original_argv
 

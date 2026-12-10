@@ -2,6 +2,7 @@ FROM docker.io/alpine:3.21
 LABEL org.opencontainers.image.title="hermes-agent-socket"
 LABEL org.opencontainers.image.description="Unix socket relay sidecar for Hermes dashboard publishing"
 
-RUN apk add --no-cache socat
+RUN apk add --no-cache haproxy
 
-ENTRYPOINT ["/usr/bin/socat"]
+COPY --chmod=0755 relay.sh /usr/local/bin/hermes-socket-relay
+ENTRYPOINT ["/usr/local/bin/hermes-socket-relay"]

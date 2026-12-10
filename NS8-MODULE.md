@@ -31,7 +31,7 @@ Paths below are relative to the module state directory except for the Podman vol
 | `agents/<id>/metadata.json` | Desired agent configuration. |
 | `agents/<id>/agent.env` | Generated public settings for one agent, including identity, timezone, and applicable SMTP or domain settings. |
 | `secrets/shared.env` | Shared SMTP password when configured and the auth proxy's session-signing secret. |
-| `secrets/<id>.env` | Private runtime settings for one Hermes container, including its unique API server key and applicable SMTP password. |
+| `secrets/<id>.env` | Private runtime settings for one Hermes container, including its API key, native browser sign-in credential and applicable SMTP password. |
 | `authproxy.env`, `authproxy_secrets.env`, `authproxy/agents.json` | Generated auth settings, private credentials, and the mapping from assigned users to agent sockets. LDAP connection details and bind credentials go only to the shared auth runtime. |
 | `hermes-agents-home` | Shared named volume. Each live Hermes container sees only its own subdirectory at `/opt/data`. Maintenance containers can mount the full volume at `/opt/agents`. |
 
@@ -39,9 +39,9 @@ A smarthost change refreshes shared SMTP settings and restarts active Hermes uni
 
 ## Dashboard routing
 
-A configured virtual host plus at least one configured agent enables the route `<module_id>-hermes-auth` and `hermes-auth.service`. Traefik terminates TLS and forwards to `127.0.0.1:${TCP_PORT}`. The shared auth container listens on port 9119, authenticates the user against LDAP, and routes the session to the assigned agent when its desired state is `start`. The virtual host root is the dashboard entry point. The path `/hermes-<id>/` serves an agent-specific login or session-status page. [Route reconciliation](imageroot/actions/configure-module/90reconcile-desired-routes)
+A configured virtual host plus at least one configured agent enables the route `<module_id>-hermes-auth` and `hermes-auth.service`. Traefik terminates TLS and forwards to `127.0.0.1:${TCP_PORT}`. The shared auth container listens on port 9119, authenticates the user against LDAP and selects the assigned running agent. The root serves the webapp, `/dashboard/` serves the Hermes dashboard, and `/hermes-<id>/` serves the agent-specific login or session-status page. [Route reconciliation](imageroot/actions/configure-module/90reconcile-desired-routes)
 
-Within `hermes-pod-<id>`, the `hermes-<id>` container runs the gateway and dashboard. The `hermes-socket-<id>` relay connects the dashboard listener on pod loopback port 9120 to `dashboard-sockets/agent-<id>.sock`, shared with the auth proxy. The proxy supplies the authenticated username in `X-Hermes-Authenticated-User` and preserves the upstream `Authorization` header. [Systemd units](imageroot/systemd/user/) · [Auth proxy](containers/auth/authproxy.py)
+Within `hermes-pod-<id>`, the relay connects the standalone dashboard on loopback port 9120 to `dashboard-sockets/agent-<id>.sock` and the gateway webapp on loopback port 9121 to `dashboard-sockets/agent-<id>-webapp.sock`. The proxy forwards dashboard requests with `X-Forwarded-Prefix: /dashboard`. It uses a private agent credential to sign in to each Hermes interface and keeps the resulting cookies in the server-side LDAP session. A proxy restart requires a fresh login. [Systemd units](imageroot/systemd/user/) · [Auth proxy](containers/auth/authproxy.py)
 
 For dashboard access failures, check the auth proxy's `auth_failed` and `proxy_failed` log entries. HTTP 429 indicates login throttling after repeated failures. For HTTP 503, check the proxy configuration and LDAP availability. HTTP 502 during forwarding indicates a dashboard connection failure. The proxy's `/health` endpoint reports registry counts. Its `running_agents` count reflects configured start states. Use `get-agent-runtime` for live service status.
 

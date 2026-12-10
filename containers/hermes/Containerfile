@@ -1,51 +1,70 @@
-FROM docker.io/nousresearch/hermes-agent:v2026.9.24
+FROM docker.io/nousresearch/hermes-agent:v1.0.0@sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8
 LABEL org.opencontainers.image.title="hermes-agent-hermes"
 LABEL org.opencontainers.image.description="Thin wrapper around the upstream Hermes runtime image"
 
-ENV VIRTUAL_ENV=/opt/hermes/.venv
-ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
-
+# s6 starts as root to prepare the data volume, then runs Hermes as hermes.
 USER root
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash \
-    curl \
     gh \
-    git \
     less \
-    pip \
-    python3-googleapi \
-    python3-google-auth-oauthlib \
+    poppler-utils \
+    python3-pip \
     sudo \
-    vim
+    tesseract-ocr \
+    vim \
+    && rm -rf /var/lib/apt/lists/*
 
-# Every runtime dependency is pinned so the same tag rebuilds the same image.
-RUN pip install --no-cache-dir --break-system-packages \
+# Use system pip to install into the pip-free environment used by the agent.
+# Keep installed packages and the three new transitive dependencies at the upstream lock versions.
+RUN /usr/bin/python3 -m pip --python "$HERMES_PYTHON" list --format=freeze > /tmp/hermes-constraints.txt \
+    && printf '%s\n' primp==2.0.1 requests-toolbelt==1.0.0 tabulate==0.10.0 >> /tmp/hermes-constraints.txt \
+    && PIP_CONSTRAINT=/tmp/hermes-constraints.txt /usr/bin/python3 -m pip --python "$HERMES_PYTHON" install --no-cache-dir \
     ddgs==9.16.0 \
-    edge-tts==7.2.7 \
-    lark-oapi==1.5.3 \
+    edge-tts==7.3.1 \
+    lark-oapi==1.7.5 \
     pytesseract==0.3.13 \
-    pdf2image==1.17.0 \
-    qrcode==7.4.2
+    pdf2image==1.17.1 \
+    && rm /tmp/hermes-constraints.txt
 
-RUN cd /opt/hermes && npx --yes agent-browser@0.35.1 install --with-deps
+# Upstream's lock intentionally overrides some installed package requirements.
+RUN /command/s6-setuidgid hermes "$HERMES_PYTHON" -c \
+    'import ddgs, edge_tts, lark_oapi, pdf2image, pytesseract, qrcode, googleapiclient, google_auth_oauthlib'
 
-RUN cd /opt/hermes/web && npm install && npm run build
-COPY favicon.ico /tmp/favicon.ico
-RUN install -Dm0644 /tmp/favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico \
-    && install -Dm0644 /tmp/favicon.ico /opt/hermes/web/public/favicon.ico \
-    && install -Dm0644 /tmp/favicon.ico /opt/hermes/website/static/img/favicon.ico \
-    && rm -f /tmp/favicon.ico
-RUN cd && npm install -g @qwen-code/qwen-code@0.23.2
+RUN npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0 \
+    && npm cache clean --force
 
-RUN apt-get clean autoclean && apt-get autoremove --yes && rm -rf /var/lib/{apt,dpkg,cache,log}/* && touch /var/lib/dpkg/status
+# Hermes replaces the baked venv when an operator enables an extra. Extend the
+# project's frozen dependency graph and retain the base image's selected extras.
+RUN --mount=type=bind,source=ocr-dependencies.patch,target=/tmp/ocr-dependencies.patch \
+    git apply /tmp/ocr-dependencies.patch && "$HERMES_PYTHON" - <<'PYTHON'
+from importlib.metadata import version
+from pathlib import Path
+import tomllib
 
-# Preserve the upstream dispatcher and s6 runtime contract by inheriting its
-# ENTRYPOINT. The dispatcher execs /init for the normal container runtime, and
-# cont-init runs as root before dropping supervised Hermes processes to hermes.
-RUN chown -R root:root /opt/hermes \
-    && chmod -R a+rX /opt/hermes \
-    && chmod -R a-w /opt/hermes \
-    && mkdir -p /opt/data
+from pm.build_env import _record_selection
+from pm.lock import Facts
+from pm.paths import facts_path
 
-USER root
+project = Path("/opt/hermes")
+requirements = tomllib.loads((project / "pyproject.toml").read_text())["project"]["dependencies"]
+for name in ("pdf2image", "pytesseract"):
+    assert f"{name}=={version(name)}" in requirements, f"{name} differs from the managed pin"
+extras = Facts(facts_path()).get("venv")["extras"]
+_record_selection(project, [*extras, "ddgs", "edge-tts", "feishu"])
+PYTHON
+
+# Stage the upstream pin in the image store so the /opt/data mount cannot hide it.
+RUN build_home="$(mktemp -d)" \
+    && HOME="$build_home" HERMES_HOME="$build_home" python3 -c 'from pm import current_target, prepare_tools; from pm.paths import store_root; prepare_tools(["pnpm"], out=store_root(), target=current_target())' \
+    && rm -rf "$build_home" \
+    && python3 -c 'from pathlib import Path; from pm import installed_package; Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' \
+    && chmod 0644 "$HERMES_RUNTIME_DIR/facts.json" \
+    && test "$(/command/s6-setuidgid hermes env HOME=/opt/data pnpm --version)" = "$(node -p 'require("./pm/lock.json").packages.pnpm.version')" \
+    && /command/s6-setuidgid hermes env HOME=/opt/data python3 -c 'from pm import drift; assert "pnpm" not in drift(include_venv=False)'
+
+RUN test -s /opt/hermes/hermes_cli/web_dist/index.html \
+    && test -s /opt/hermes/apps/desktop/dist-webapp/index.html \
+    && test -x "$(cat /etc/hermes/chromium-executable-path)"
+
+COPY --chmod=0644 favicon.ico /opt/hermes/hermes_cli/web_dist/favicon.ico

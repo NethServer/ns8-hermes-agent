@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+
+import subprocess
+
+# v1.0 Hermes reads public_url and Webapp listener settings from its managed
+# config overlay. Generate it before 30ensure-agent-home-ownership and 80restart
+# so upgraded units never start with the old unauthenticated listener setup.
+subprocess.run(["runagent", "sync-agent-runtime"], check=True)

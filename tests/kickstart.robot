@@ -10,6 +10,8 @@ ${DASHBOARD_HOST}    agents.example.test
 ${ALLOWED_USER}      alice
 ${USER_PASSWORD}     Nethesis,1234
 ${COOKIE_JAR}        /tmp/hermes-agent-test-cookies
+${PUBLIC_CURL}      curl -ksS --resolve ${DASHBOARD_HOST}:443:127.0.0.1
+${PUBLIC_URL}       https://${DASHBOARD_HOST}
 ${ADMIN_USER}        admin
 ${ADMIN_PASSWORD}    Nethesis,1234
 
@@ -45,7 +47,7 @@ Run As Module User
 Wait Until Agent Runtime Is Settled
     [Arguments]    ${agent_id}
     ${output}    ${rc} =    Run As Module User
-    ...    for attempt in $(seq 1 60); do systemctl --user is-active --quiet hermes@${agent_id}.service && systemctl --user is-active --quiet hermes-socket@${agent_id}.service && podman pod exists hermes-pod-${agent_id} && podman container exists hermes-${agent_id} && podman container exists hermes-socket-${agent_id} && podman exec hermes-${agent_id} test -f /opt/data/SOUL.md && podman exec hermes-${agent_id} test -f /opt/data/.env && test -S ${state_dir}/dashboard-sockets/agent-${agent_id}.sock && exit 0; sleep 2; done; systemctl --user status hermes@${agent_id}.service hermes-socket@${agent_id}.service --no-pager; exit 1
+    ...    for attempt in $(seq 1 60); do systemctl --user is-active --quiet hermes@${agent_id}.service && systemctl --user is-active --quiet hermes-socket@${agent_id}.service && podman pod exists hermes-pod-${agent_id} && podman container exists hermes-${agent_id} && podman container exists hermes-socket-${agent_id} && podman exec hermes-${agent_id} test -f /opt/data/SOUL.md && podman exec hermes-${agent_id} test -f /opt/data/.env && test -S ${state_dir}/dashboard-sockets/agent-${agent_id}.sock && test -S ${state_dir}/dashboard-sockets/agent-${agent_id}-webapp.sock && exit 0; sleep 2; done; systemctl --user status hermes@${agent_id}.service hermes-socket@${agent_id}.service --no-pager; exit 1
     Should Be Equal As Integers    ${rc}    0    agent ${agent_id} runtime did not settle: ${output}
 
 Wait Until Auth Proxy Is Active
@@ -69,6 +71,14 @@ File Should Not Contain LDAP Keys
     [Arguments]    ${path}
     ${count} =    Execute Command    grep -c '^LDAP_' ${path} || true
     Should Be Equal    ${count}    0    ${path} must not expose LDAP settings to the agent
+
+Verify Hermes Native Session
+    [Arguments]    ${path}
+    ${output}    ${rc} =    Execute Command    ${PUBLIC_CURL} -f -b ${COOKIE_JAR} ${PUBLIC_URL}${path}
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}    0
+    ${identity} =    Evaluate    json.loads(r'''${output}''')    json
+    Should Be Equal    ${identity['provider']}    basic
 
 *** Test Cases ***
 Check if hermes-agent is installed correctly
@@ -203,19 +213,22 @@ Check if publishing the dashboard creates the shared route and auth proxy
     File Should Not Contain LDAP Keys    ${state_dir}/agents/1/agent.env
     File Should Not Contain LDAP Keys    ${state_dir}/secrets/1.env
 
-    # Login flow through the loopback listener Traefik forwards to.
+    # Authenticate once through Traefik and check the two native sessions.
     Execute Command    rm -f ${COOKIE_JAR}
-    ${form_status} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' http://127.0.0.1:${tcp_port}/login
+    ${form_status} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' ${PUBLIC_URL}/login
     Should Be Equal    ${form_status}    200
-    ${anonymous_me} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' http://127.0.0.1:${tcp_port}/api/auth/me
+    ${anonymous_me} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' ${PUBLIC_URL}/api/auth/me
     Should Be Equal    ${anonymous_me}    401
-    ${bad_login} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=wrong-password' --data-urlencode 'next=/' http://127.0.0.1:${tcp_port}/login
+    ${bad_login} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=wrong-password' --data-urlencode 'next=/' ${PUBLIC_URL}/login
     Should Be Equal    ${bad_login}    401
-    ${good_login} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -c ${COOKIE_JAR} -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=${USER_PASSWORD}' --data-urlencode 'next=/' http://127.0.0.1:${tcp_port}/login
+    ${good_login} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -c ${COOKIE_JAR} -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=${USER_PASSWORD}' --data-urlencode 'next=/' ${PUBLIC_URL}/login
     Should Be Equal    ${good_login}    303
-    ${me_output} =    Execute Command    curl -s -b ${COOKIE_JAR} http://127.0.0.1:${tcp_port}/api/auth/me
-    ${me} =    Evaluate    json.loads(r'''${me_output}''')    json
-    Should Be Equal    ${me['user_id']}    ${ALLOWED_USER}
+    Wait Until Keyword Succeeds    120s    2s    Verify Hermes Native Session    /api/auth/me
+    Verify Hermes Native Session    /dashboard/api/auth/me
+    ${logout} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -b ${COOKIE_JAR} -X POST ${PUBLIC_URL}/dashboard/auth/logout
+    Should Be Equal    ${logout}    303
+    ${revoked} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -b ${COOKIE_JAR} ${PUBLIC_URL}/api/auth/me
+    Should Be Equal    ${revoked}    401
     ${auth_log_count}    ${rc} =    Run As Module User    journalctl --user -u hermes-auth.service --no-pager | grep -c 'event=auth_success' || true
     Should Not Be Equal    ${auth_log_count}    0
 
@@ -236,7 +249,7 @@ Check if stopped agent disables runtime but keeps files
     Execute Command    test -f ${state_dir}/agents/1/metadata.json && test -f ${state_dir}/agents/1/agent.env && test -f ${state_dir}/secrets/1.env    return_stdout=False
     Agent Home Subdir Should Exist    1
     # A stopped agent has no login target: authentication must be refused.
-    ${stopped_login} =    Execute Command    curl -s -o /dev/null -w '\%{http_code}' -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=${USER_PASSWORD}' --data-urlencode 'next=/' http://127.0.0.1:${tcp_port}/login
+    ${stopped_login} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -X POST --data-urlencode 'username=${ALLOWED_USER}' --data-urlencode 'password=${USER_PASSWORD}' --data-urlencode 'next=/' ${PUBLIC_URL}/login
     Should Be Equal    ${stopped_login}    401
 
 Check if deleting agent cleans runtime files
@@ -244,7 +257,7 @@ Check if deleting agent cleans runtime files
     ${output} =    Run Module Action    ${module_id}    get-configuration    {}
     ${config} =    Evaluate    json.loads(r'''${output}''')    json
     Length Should Be    ${config['agents']}    0
-    ${leftovers} =    Execute Command    ls -d ${state_dir}/agents/1 ${state_dir}/secrets/1.env ${state_dir}/dashboard-sockets/agent-1.sock 2>/dev/null | wc -l
+    ${leftovers} =    Execute Command    ls -d ${state_dir}/agents/1 ${state_dir}/secrets/1.env ${state_dir}/dashboard-sockets/agent-1.sock ${state_dir}/dashboard-sockets/agent-1-webapp.sock 2>/dev/null | wc -l
     Should Be Equal    ${leftovers}    0
     Agent Home Subdir Should Not Exist    1
     ${output}    ${rc} =    Run As Module User    podman volume exists hermes-agents-home

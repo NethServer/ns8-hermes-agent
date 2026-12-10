@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import argparse
+import fcntl
+import json
 import os
 import secrets
 import sys
@@ -12,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pypkg"))
 
 from hermes_agent_state import (
     AGENT_ALLOWED_USER_ENV,
+    AGENT_MANAGED_CONFIG,
     AGENT_PUBLIC_ENVFILE,
     AGENT_SECRET_KEY,
     AGENTS_DIR,
@@ -28,9 +31,11 @@ from hermes_agent_state import (
     SMTP_SECRET_KEY,
     USER_DOMAIN_ENV,
     agent_dashboard_socket_path,
+    agent_webapp_socket_path,
     ensure_private_directory,
     read_agent_state_report,
     write_jsonfile,
+    write_private_textfile,
 )
 from hermes_user_domain import public_runtime_env, secrets_runtime_env
 
@@ -44,7 +49,7 @@ def timezone_value(shared_environment=None):
 
 
 def generate_secret():
-    return secrets.token_hex(16)
+    return secrets.token_hex(32)
 
 
 def read_optional_envfile(path):
@@ -94,6 +99,13 @@ def build_agent_public_env(agent_data, shared_environment):
         "AGENT_ROLE": agent_data["role"],
         "TIMEZONE": timezone_value(shared_environment),
         "TZ": timezone_value(shared_environment),
+        # Hermes keeps its own auth gate active even though both listeners bind
+        # to pod loopback. The public URL is used by Hermes to decide that the
+        # loopback listener is being published through an authenticated proxy.
+        "HERMES_DASHBOARD_HOST": "127.0.0.1",
+        "HERMES_DASHBOARD_PORT": "9120",
+        "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "ns8",
+        "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS": "28800",
     }
 
     base_virtualhost = (shared_environment.get(BASE_VIRTUALHOST_ENV) or "").strip().lower()
@@ -140,6 +152,12 @@ def build_agent_secrets(
     env_data = {
         AGENT_SECRET_KEY: existing_agent_secrets.get(AGENT_SECRET_KEY) or generate_secret(),
         API_SERVER_SECRET_KEY: api_server_key,
+        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": (
+            existing_agent_secrets.get("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD") or generate_secret()
+        ),
+        "HERMES_DASHBOARD_BASIC_AUTH_SECRET": (
+            existing_agent_secrets.get("HERMES_DASHBOARD_BASIC_AUTH_SECRET") or generate_secret()
+        ),
     }
 
     smtp_password = shared_secrets.get(SMTP_SECRET_KEY)
@@ -171,10 +189,30 @@ def build_authproxy_env(shared_environment):
     if user_domain:
         env_data.update(public_runtime_env(user_domain))
 
+    public_host = (shared_environment.get(BASE_VIRTUALHOST_ENV) or "").strip().lower()
+    if public_host:
+        env_data["AUTH_PROXY_PUBLIC_HOST"] = public_host
+
     return env_data
 
 
-def build_authproxy_secrets(shared_secrets, shared_environment):
+def build_agent_managed_config(shared_environment, agent_data):
+    public_host = (shared_environment.get(BASE_VIRTUALHOST_ENV) or "").strip().lower()
+    if not public_host or not (agent_data.get("allowed_user") or "").strip():
+        return {}
+
+    return {
+        "dashboard": {"public_url": f"https://{public_host}/dashboard"},
+        "webapp": {
+            "enabled": True,
+            "host": "127.0.0.1",
+            "port": 9121,
+            "public_url": f"https://{public_host}",
+        },
+    }
+
+
+def build_authproxy_secrets(shared_secrets, shared_environment, agent_data_list=(), agent_secrets_by_id=None):
     env_data = {
         AUTH_SESSION_SECRET_KEY: shared_secrets[AUTH_SESSION_SECRET_KEY],
     }
@@ -182,6 +220,16 @@ def build_authproxy_secrets(shared_secrets, shared_environment):
     user_domain = (shared_environment.get(USER_DOMAIN_ENV) or "").strip().lower()
     if user_domain:
         env_data.update(secrets_runtime_env(user_domain))
+
+    if agent_secrets_by_id is None:
+        agent_secrets_by_id = {}
+    for agent_data in agent_data_list:
+        if not (agent_data.get("allowed_user") or "").strip():
+            continue
+        agent_id = agent_data["id"]
+        password = agent_secrets_by_id.get(agent_id, {}).get("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD")
+        if password:
+            env_data[f"AUTH_PROXY_AGENT_PASSWORD_{agent_id}"] = password
 
     return env_data
 
@@ -201,6 +249,7 @@ def build_authproxy_agents(agent_data_list):
                 "allowed_user": allowed_user,
                 "status": agent_data["status"],
                 "upstream_socket": agent_dashboard_socket_path(agent_data["id"]),
+                "webapp_socket": agent_webapp_socket_path(agent_data["id"]),
             }
         )
 
@@ -214,16 +263,19 @@ def sync_agent_runtime_files(agent_id=None):
     agent_data_list = [agent_by_id(agent_id, all_agent_data)] if agent_id is not None else all_agent_data
     known_api_server_keys = existing_agent_api_server_keys(all_agent_data)
 
-    agent.write_envfile(AUTHPROXY_ENVFILE, build_authproxy_env(shared_environment))
-    agent.write_envfile(AUTHPROXY_SECRETS_ENVFILE, build_authproxy_secrets(shared_secrets, shared_environment))
-    write_jsonfile(AUTHPROXY_AGENTS_FILE, build_authproxy_agents(all_agent_data))
-    if LEGACY_AUTHPROXY_AGENTS_FILE.is_file():
-        LEGACY_AUTHPROXY_AGENTS_FILE.unlink()
-
     ensure_private_directory(SECRETS_DIR)
+    agent_secrets_by_id = {}
     for agent_data in agent_data_list:
         agent_dir = AGENTS_DIR / str(agent_data["id"])
         ensure_private_directory(agent_dir)
+        managed_dir = agent_dir / AGENT_MANAGED_CONFIG.parent
+        ensure_private_directory(managed_dir)
+        managed_config = build_agent_managed_config(shared_environment, agent_data)
+        write_private_textfile(
+            agent_dir / AGENT_MANAGED_CONFIG,
+            f"{json.dumps(managed_config, indent=2)}\n",
+            mode=0o644,
+        )
         # Regenerate both files from the canonical shared state so systemd unit
         # restarts always see a complete, current runtime snapshot.
         agent.write_envfile(
@@ -243,10 +295,28 @@ def sync_agent_runtime_files(agent_id=None):
             },
         )
         known_api_server_keys[agent_data["id"]] = agent_secrets[API_SERVER_SECRET_KEY]
+        agent_secrets_by_id[agent_data["id"]] = agent_secrets
         agent.write_envfile(
             agent_secrets_path,
             agent_secrets,
         )
+
+    # The shared proxy requires credentials for every configured agent, even
+    # when only one agent's public env file was requested. Load the preserved
+    # credentials for siblings without rewriting their runtime env files.
+    for agent_data in all_agent_data:
+        agent_id_value = agent_data["id"]
+        if agent_id_value not in agent_secrets_by_id:
+            agent_secrets_by_id[agent_id_value] = read_optional_envfile(SECRETS_DIR / f"{agent_id_value}.env")
+
+    agent.write_envfile(AUTHPROXY_ENVFILE, build_authproxy_env(shared_environment))
+    agent.write_envfile(
+        AUTHPROXY_SECRETS_ENVFILE,
+        build_authproxy_secrets(shared_secrets, shared_environment, all_agent_data, agent_secrets_by_id),
+    )
+    write_jsonfile(AUTHPROXY_AGENTS_FILE, build_authproxy_agents(all_agent_data))
+    if LEGACY_AUTHPROXY_AGENTS_FILE.is_file():
+        LEGACY_AUTHPROXY_AGENTS_FILE.unlink()
 
 
 def main():
@@ -255,7 +325,11 @@ def main():
     args = parser.parse_args()
 
     try:
-        sync_agent_runtime_files(agent_id=args.agent_id)
+        ensure_private_directory(SECRETS_DIR)
+        with (SECRETS_DIR / ".runtime.lock").open("a") as lock_file:
+            # The auth and agent units can run ExecStartPre concurrently at boot.
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            sync_agent_runtime_files(agent_id=args.agent_id)
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 1

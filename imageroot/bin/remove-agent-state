@@ -14,7 +14,8 @@ from hermes_agent_state import (
     AGENTS_HOME_VOLUME,
     MAX_AGENTS,
     SECRETS_DIR,
-    agent_dashboard_socket_name,
+    agent_dashboard_socket_path,
+    agent_webapp_socket_path,
 )
 
 
@@ -69,9 +70,8 @@ def remove_agent_state(agent_id):
     if agent_secrets_path.exists():
         agent_secrets_path.unlink()
 
-    dashboard_socket_path = AGENT_DASHBOARD_SOCKETS_DIR / agent_dashboard_socket_name(agent_id)
-    if dashboard_socket_path.exists() or dashboard_socket_path.is_symlink():
-        dashboard_socket_path.unlink()
+    for socket_path in (agent_dashboard_socket_path, agent_webapp_socket_path):
+        Path(socket_path(agent_id, AGENT_DASHBOARD_SOCKETS_DIR)).unlink(missing_ok=True)
 
     agent_state_dir = Path("agents") / str(agent_id)
     if agent_state_dir.exists():

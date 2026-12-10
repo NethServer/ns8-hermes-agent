@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
 import os
 import re
+import secrets
 import sys
 import time
 from collections import deque
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from html import escape
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import aiohttp
 import httpx
@@ -28,7 +32,10 @@ SESSION_COOKIE = "hermes_dashboard_session"
 SESSION_TTL_SECONDS = 8 * 60 * 60
 LOGIN_PATH = "/login"
 LOGOUT_PATH = "/logout"
+DASHBOARD_PREFIX = "/dashboard"
+NATIVE_LOGOUT_PATH = "/auth/logout"
 TARGET_PATH_PATTERN = re.compile(r"^/hermes-(\d+)/?$")
+DASHBOARD_CHUNK = re.compile(r"^/assets/[A-Za-z0-9_.-]+\.(?:css|js)$")
 AUTHENTICATED_USER_HEADER = "X-Hermes-Authenticated-User"
 HOP_BY_HOP_HEADERS = {
     "connection",
@@ -63,6 +70,8 @@ class AgentRecord:
     status: str
     upstream_url: str = ""
     upstream_socket: str = ""
+    webapp_socket: str = ""
+    webapp_url: str = ""
 
     @property
     def display_name(self):
@@ -91,6 +100,33 @@ class RuntimeConfig:
     session_secret: str
     agents_by_id: dict
     agents_by_user: dict
+
+
+@dataclass
+class BrowserSession:
+    username: str
+    agent_id: int
+    user_domain: str
+    expires: float
+    interfaces: dict = field(default_factory=dict)
+    sockets: set = field(default_factory=set)
+    closed: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass
+class HermesSession:
+    cookies: httpx.Cookies = field(default_factory=lambda: httpx.Cookies())
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    signed_in: bool = False
+
+
+class DiscardCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
+
+
+def pooled_http_client(**kwargs):
+    return httpx.AsyncClient(timeout=60.0, follow_redirects=False, cookies=CookieJar(policy=DiscardCookies()), **kwargs)
 
 
 def env(name, default=""):
@@ -223,13 +259,17 @@ def load_agent_registry(path):
                 status=str(raw_agent.get("status") or "").strip().lower(),
                 upstream_url=str(raw_agent.get("upstream_url") or "").rstrip("/"),
                 upstream_socket=str(raw_agent.get("upstream_socket") or "").strip(),
+                webapp_socket=str(raw_agent.get("webapp_socket") or "").strip(),
             )
         except (KeyError, TypeError, ValueError):
             continue
 
         if not agent_record.allowed_user or not agent_record.has_upstream:
             continue
-        if agent_record.upstream_socket and not agent_record.upstream_socket.startswith("/"):
+        if any(
+            socket and not socket.startswith("/")
+            for socket in (agent_record.upstream_socket, agent_record.webapp_socket)
+        ):
             continue
         if agent_record.allowed_user in agents_by_user:
             return {}, {}
@@ -322,13 +362,17 @@ def ldap_server(config):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.client = httpx.AsyncClient(timeout=60.0, follow_redirects=False)
+    app.state.client = pooled_http_client()
     app.state.uds_clients = {}
     app.state.ws_clients = {}
     app.state.ws_uds_clients = {}
+    app.state.browser_sessions = {}
+    reaper = asyncio.create_task(expire_browser_sessions(app))
     try:
         yield
     finally:
+        reaper.cancel()
+        await asyncio.gather(reaper, return_exceptions=True)
         for client in app.state.uds_clients.values():
             await client.aclose()
         for client in app.state.ws_clients.values():
@@ -424,6 +468,8 @@ def normalize_next_path(candidate, fallback="/"):
     value = normalized_path(raw_value)
     if value in {LOGIN_PATH, LOGOUT_PATH}:
         return fallback
+    if normalized_path(parsed.path) == DASHBOARD_PREFIX + LOGIN_PATH:
+        return DASHBOARD_PREFIX + "/"
     if target_agent_id(value) is not None:
         return fallback
     return value
@@ -442,10 +488,17 @@ def read_session(request, config):
     if not cookie_value or not config.session_secret:
         return None
 
-    try:
-        payload = session_serializer(config).loads(cookie_value, max_age=SESSION_TTL_SECONDS)
-    except (BadSignature, BadTimeSignature):
-        return None
+    browser = None
+    if env("AUTH_PROXY_PUBLIC_HOST"):
+        browser = request.app.state.browser_sessions.get(cookie_value)
+        if browser is None or browser.expires <= time.monotonic():
+            return None
+        payload = {"user_domain": browser.user_domain, "allowed_user": browser.username, "agent_id": browser.agent_id}
+    else:
+        try:
+            payload = session_serializer(config).loads(cookie_value, max_age=SESSION_TTL_SECONDS)
+        except (BadSignature, BadTimeSignature):
+            return None
 
     if payload.get("user_domain") != config.user_domain:
         return None
@@ -458,6 +511,7 @@ def read_session(request, config):
     return {
         "username": username,
         "agent": agent_record,
+        **({"browser": browser} if browser is not None else {}),
     }
 
 
@@ -683,7 +737,8 @@ def status_page_response(session_data, current_path):
       <p>Authenticated as <code>{escape(session_data["username"])}</code>.</p>
       <p>{escape(helper)}</p>
       <div class=\"actions\">
-        <a href=\"/\">Open dashboard</a>
+        <a href=\"/\">Open webapp</a>
+        <a href=\"/dashboard/\">Open dashboard</a>
         <form method=\"post\" action=\"{LOGOUT_PATH}\">
           <input type=\"hidden\" name=\"return_to\" value=\"{escape(current_path)}\" />
           <button type=\"submit\">Log out</button>
@@ -791,11 +846,13 @@ def requested_websocket_subprotocols(request):
     return [candidate.strip() for candidate in header_value.split(",") if candidate.strip()]
 
 
-def response_headers(upstream_response, upstream_base_url):
+def response_headers(upstream_response, upstream_base_url, native=False):
     headers = {}
     for name, value in upstream_response.headers.items():
         lower_name = name.lower()
         if lower_name in HOP_BY_HOP_HEADERS or lower_name == "content-length":
+            continue
+        if native and lower_name in {"set-cookie", "cache-control", "service-worker-allowed"}:
             continue
         if lower_name == "location" and value.startswith(upstream_base_url):
             rewritten = value[len(upstream_base_url) :]
@@ -818,6 +875,149 @@ def websocket_upstream_url(agent_record, request):
     return urlunsplit((scheme, parsed.netloc, parsed.path, parsed.query, parsed.fragment))
 
 
+def interface_path(path):
+    if path == DASHBOARD_PREFIX or path.startswith(DASHBOARD_PREFIX + "/"):
+        return DASHBOARD_PREFIX, path[len(DASHBOARD_PREFIX) :] or "/"
+    return "", path
+
+
+def interface_target(agent_record, path):
+    prefix, path = interface_path(path)
+    if prefix:
+        return agent_record, prefix, path
+    return (
+        replace(agent_record, upstream_socket=agent_record.webapp_socket, upstream_url=agent_record.webapp_url),
+        "",
+        path,
+    )
+
+
+def valid_public_request(request, websocket=False):
+    host = env("AUTH_PROXY_PUBLIC_HOST")
+    origin = request.headers.get("origin")
+    path = request.url.path
+    return (
+        request.headers.get("host", "").lower() == host
+        and (origin == f"https://{host}" or (origin is None and not websocket))
+        and (websocket or request.method in {"GET", "HEAD"} or request.headers.get("sec-fetch-site") != "cross-site")
+        and "\\" not in path
+        and not {".", ".."}.intersection(path.split("/"))
+    )
+
+
+def native_headers(request, prefix, *, websocket=False):
+    headers = upstream_websocket_headers(request) if websocket else upstream_headers(request)
+    headers = {
+        name: value
+        for name, value in headers.items()
+        if not name.lower().startswith("x-forwarded-")
+        and name.lower() not in {"authorization", "cookie", "forwarded", "x-hermes-session-token"}
+    }
+    host = env("AUTH_PROXY_PUBLIC_HOST")
+    headers.update({"Host": host, "X-Forwarded-Host": host, "X-Forwarded-Proto": "https"})
+    if prefix:
+        headers["X-Forwarded-Prefix"] = prefix
+    if websocket:
+        headers["Origin"] = f"https://{host}"
+    return headers
+
+
+def upstream_interface_url(target, path, query=""):
+    return str(httpx.URL(target.upstream_origin).copy_with(path=path, query=query.encode("ascii") if query else None))
+
+
+def public_cookie_request(method, prefix, path):
+    return httpx.Request(method, f"https://{env('AUTH_PROXY_PUBLIC_HOST')}{prefix}{quote(path)}")
+
+
+def store_native_cookies(native, response, public_request):
+    native.cookies.extract_cookies(
+        httpx.Response(response.status_code, headers=response.headers, request=public_request)
+    )
+
+
+async def native_sign_in(request, target, prefix, browser):
+    native = browser.interfaces.setdefault(prefix, HermesSession())
+    async with native.lock:
+        if browser.closed.is_set():
+            return None
+        if native.signed_in:
+            return native
+        password = env(f"AUTH_PROXY_AGENT_PASSWORD_{target.agent_id}")
+        if not password or not target.has_upstream:
+            return None
+        path = "/auth/password-login"
+        origin = f"https://{env('AUTH_PROXY_PUBLIC_HOST')}"
+        headers = native_auth_headers(prefix, origin)
+        response = await upstream_client_for_agent(request, target).post(
+            upstream_interface_url(target, path),
+            headers=headers,
+            json={"provider": "basic", "username": "ns8", "password": password},
+        )
+        if response.status_code != 200 or not response.headers.get_list("set-cookie"):
+            log_auth_event(
+                "native_sign_in_failed", request, agent_id=str(target.agent_id), detail=str(response.status_code)
+            )
+            return None
+        store_native_cookies(native, response, public_cookie_request("POST", prefix, path))
+        native.signed_in = bool(native.cookies)
+        return native if native.signed_in else None
+
+
+async def close_browser_session(browser):
+    browser.expires = 0
+    browser.closed.set()
+    await asyncio.gather(*(socket.close(code=1008) for socket in list(browser.sockets)), return_exceptions=True)
+
+
+async def stream_while_signed_in(browser, upstream_response):
+    stopped = asyncio.create_task(browser.closed.wait())
+    iterator = upstream_response.aiter_raw()
+    try:
+        while not browser.closed.is_set():
+            reading = asyncio.create_task(anext(iterator))
+            try:
+                await asyncio.wait({reading, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                if browser.closed.is_set():
+                    break
+                yield reading.result()
+            except StopAsyncIteration:
+                break
+            finally:
+                reading.cancel()
+                await asyncio.gather(reading, return_exceptions=True)
+    finally:
+        stopped.cancel()
+        await asyncio.gather(stopped, return_exceptions=True)
+        await upstream_response.aclose()
+
+
+def native_auth_headers(prefix, origin):
+    host = env("AUTH_PROXY_PUBLIC_HOST")
+    headers = {
+        "Host": host,
+        "X-Forwarded-Host": host,
+        "X-Forwarded-Proto": "https",
+        "Origin": origin,
+        "Sec-Fetch-Site": "same-origin",
+    }
+    if prefix:
+        headers["X-Forwarded-Prefix"] = prefix
+    return headers
+
+
+async def expire_browser_sessions(app):
+    while True:
+        await asyncio.sleep(30)
+        now = time.monotonic()
+        config = load_config()
+        for session_id, browser in list(app.state.browser_sessions.items()):
+            owner = login_target_agent(config, browser.username, browser.agent_id)
+            if browser.expires <= now or owner is None or config.user_domain != browser.user_domain:
+                app.state.browser_sessions.pop(session_id, None)
+                await close_browser_session(browser)
+
+
 def upstream_client_for_agent(request, agent_record):
     if not agent_record.upstream_socket:
         return request.app.state.client
@@ -829,11 +1029,7 @@ def upstream_client_for_agent(request, agent_record):
 
     client = uds_clients.get(agent_record.upstream_socket)
     if client is None:
-        client = httpx.AsyncClient(
-            timeout=60.0,
-            follow_redirects=False,
-            transport=httpx.AsyncHTTPTransport(uds=agent_record.upstream_socket),
-        )
+        client = pooled_http_client(transport=httpx.AsyncHTTPTransport(uds=agent_record.upstream_socket))
         uds_clients[agent_record.upstream_socket] = client
 
     return client
@@ -847,7 +1043,7 @@ def upstream_websocket_client_for_agent(request, agent_record):
             request.app.state.ws_clients = ws_clients
         client = ws_clients.get(agent_record.upstream_origin)
         if client is None:
-            client = aiohttp.ClientSession()
+            client = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
             ws_clients[agent_record.upstream_origin] = client
         return client
 
@@ -858,7 +1054,9 @@ def upstream_websocket_client_for_agent(request, agent_record):
 
     client = ws_uds_clients.get(agent_record.upstream_socket)
     if client is None:
-        client = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=agent_record.upstream_socket))
+        client = aiohttp.ClientSession(
+            connector=aiohttp.UnixConnector(path=agent_record.upstream_socket), cookie_jar=aiohttp.DummyCookieJar()
+        )
         ws_uds_clients[agent_record.upstream_socket] = client
     return client
 
@@ -869,47 +1067,88 @@ async def open_upstream_response(upstream_client, method, url, headers, content)
     return await upstream_client.send(upstream_request, stream=True)
 
 
-async def proxy_to_agent(agent_record, request, authenticated_username=""):
+async def proxy_to_agent(agent_record, request, authenticated_username="", browser=None, dashboard_chunk=False):
     upstream_url = upstream_request_url(agent_record, request)
+    assigned_agent = agent_record
+    if browser is not None:
+        path = request.url.path
+        if dashboard_chunk:
+            path = DASHBOARD_PREFIX + path
+        agent_record, prefix, path = interface_target(agent_record, path)
+        upstream_url = upstream_interface_url(agent_record, path, request.url.query)
     upstream_client = upstream_client_for_agent(request, agent_record)
 
     log_debug_event(
         "proxy_forward",
         request,
         agent_id=str(agent_record.agent_id),
-        detail=f"upstream_url={upstream_url}",
+        detail="forwarding upstream",
     )
 
     try:
+        body = await request.body()
+        if browser is None:
+            headers = upstream_headers(request, authenticated_username=authenticated_username)
+        else:
+            native = await native_sign_in(request, agent_record, prefix, browser)
+            if native is None:
+                return upstream_unavailable_response()
+            if browser.expires <= time.monotonic() or read_session(request, load_config()) is None:
+                return unauthorized_response()
+            public_request = public_cookie_request(request.method, prefix, path)
+            native.cookies.set_cookie_header(public_request)
+            headers = native_headers(request, prefix)
+            if "cookie" in public_request.headers:
+                headers["Cookie"] = public_request.headers["cookie"]
         upstream_response = await open_upstream_response(
             upstream_client,
             request.method,
             upstream_url,
-            upstream_headers(request, authenticated_username=authenticated_username),
-            await request.body(),
+            headers,
+            body,
         )
     except httpx.RequestError as exc:
         log_auth_event(
             "proxy_failed",
             request,
             agent_id=str(agent_record.agent_id),
-            detail=f"{exc.__class__.__name__}:{exc}",
+            detail=exc.__class__.__name__,
         )
         return upstream_unavailable_response()
 
     # Stream the body through instead of buffering it: dashboards use
     # server-sent events and file downloads that would otherwise stall until
     # the upstream closed the connection or the 60 s timeout hit.
+    headers = response_headers(upstream_response, agent_record.upstream_origin, native=browser is not None)
+    if browser is not None:
+        store_native_cookies(native, upstream_response, public_request)
+        # Some dashboard chunks are preloaded using absolute URLs even when the
+        # dashboard is mounted at a prefix. Both bundles have hashed filenames.
+        if (
+            upstream_response.status_code == 404
+            and not prefix
+            and DASHBOARD_PREFIX in browser.interfaces
+            and request.method in {"GET", "HEAD"}
+            and DASHBOARD_CHUNK.fullmatch(path)
+        ):
+            await upstream_response.aclose()
+            return await proxy_to_agent(assigned_agent, request, browser=browser, dashboard_chunk=True)
+        if upstream_response.status_code == 401:
+            native.signed_in = False
+        headers["Cache-Control"] = "no-store"
     return StreamingResponse(
-        upstream_response.aiter_raw(),
+        upstream_response.aiter_raw() if browser is None else stream_while_signed_in(browser, upstream_response),
         status_code=upstream_response.status_code,
-        headers=response_headers(upstream_response, agent_record.upstream_origin),
+        headers=headers,
         background=BackgroundTask(upstream_response.aclose),
     )
 
 
-async def proxy_websocket_to_agent(agent_record, websocket, authenticated_username=""):
+async def proxy_websocket_to_agent(agent_record, websocket, authenticated_username="", browser=None):
     upstream_url = websocket_upstream_url(agent_record, websocket)
+    if browser is not None:
+        agent_record, prefix, path = interface_target(agent_record, websocket.url.path)
+        upstream_url = upstream_interface_url(agent_record, path, websocket.url.query).replace("http", "ws", 1)
     upstream_client = upstream_websocket_client_for_agent(websocket, agent_record)
     requested_subprotocols = requested_websocket_subprotocols(websocket)
 
@@ -917,28 +1156,46 @@ async def proxy_websocket_to_agent(agent_record, websocket, authenticated_userna
         "ws_proxy_forward",
         websocket,
         agent_id=str(agent_record.agent_id),
-        detail=f"upstream_url={upstream_url}",
+        detail="forwarding upstream",
     )
 
     try:
+        if browser is None:
+            headers = upstream_websocket_headers(websocket, authenticated_username=authenticated_username)
+        else:
+            native = await native_sign_in(websocket, agent_record, prefix, browser)
+            if native is None or browser.expires <= time.monotonic():
+                await websocket.close(code=4401)
+                return
+            public_request = public_cookie_request("GET", prefix, path)
+            native.cookies.set_cookie_header(public_request)
+            headers = native_headers(websocket, prefix, websocket=True)
+            if "cookie" in public_request.headers:
+                headers["Cookie"] = public_request.headers["cookie"]
         upstream_ws = await upstream_client.ws_connect(
             upstream_url,
-            headers=upstream_websocket_headers(websocket, authenticated_username=authenticated_username),
+            headers=headers,
             protocols=requested_subprotocols,
             autoping=True,
             autoclose=True,
             max_msg_size=0,
         )
-    except (aiohttp.ClientError, OSError) as exc:
+    except (aiohttp.ClientError, httpx.RequestError, OSError) as exc:
         log_auth_event(
             "ws_proxy_failed",
             websocket,
             agent_id=str(agent_record.agent_id),
-            detail=f"{exc.__class__.__name__}:{exc}",
+            detail=exc.__class__.__name__,
         )
         await websocket.close(code=1011, reason="Assigned dashboard is temporarily unavailable.")
         return
 
+    if browser is not None:
+        if browser.expires <= time.monotonic():
+            await upstream_ws.close()
+            await websocket.close(code=4401)
+            return
+        browser.sockets.add(upstream_ws)
     selected_subprotocol = getattr(upstream_ws, "protocol", None) or None
     if selected_subprotocol:
         await websocket.accept(subprotocol=selected_subprotocol)
@@ -1001,13 +1258,15 @@ async def proxy_websocket_to_agent(agent_record, websocket, authenticated_userna
             pass
 
     await upstream_ws.close()
+    if browser is not None:
+        browser.sockets.discard(upstream_ws)
 
     if failure is not None:
         log_auth_event(
             "ws_proxy_failed",
             websocket,
             agent_id=str(agent_record.agent_id),
-            detail=f"{failure.__class__.__name__}:{failure}",
+            detail=failure.__class__.__name__,
         )
         try:
             await websocket.close(code=1011, reason="Assigned dashboard is temporarily unavailable.")
@@ -1041,6 +1300,8 @@ async def auth_me(request: Request):
     identity.  When the NS8 authproxy manages the session (not the
     Hermes-internal auth gate), this endpoint would return 401 upstream.
     Intercept it here and respond from the authproxy session state."""
+    if env("AUTH_PROXY_PUBLIC_HOST"):
+        return await proxy("api/auth/me", request)
     config = load_config()
     if not configuration_complete(config):
         return JSONResponse(
@@ -1067,13 +1328,47 @@ async def auth_me(request: Request):
 
 @app.post(LOGOUT_PATH)
 async def logout(request: Request):
+    if env("AUTH_PROXY_PUBLIC_HOST"):
+        if not valid_public_request(request):
+            return unauthorized_response()
+        await revoke_browser_session(request, load_config())
     form_data = await parse_form_body(request)
     response = RedirectResponse(
         normalize_next_path(form_data.get("return_to"), "/"),
         status_code=303,
     )
     response.delete_cookie(SESSION_COOKIE, path="/")
+    if env("AUTH_PROXY_PUBLIC_HOST"):
+        response.headers["Clear-Site-Data"] = '"cache", "storage"'
+        response.headers["Cache-Control"] = "no-store"
     return response
+
+
+async def revoke_browser_session(request, config):
+    browser = request.app.state.browser_sessions.pop(request.cookies.get(SESSION_COOKIE), None)
+    if browser is None:
+        return
+    await close_browser_session(browser)
+    record = config.agents_by_id.get(browser.agent_id)
+    if record is None or record.allowed_user != browser.username or config.user_domain != browser.user_domain:
+        return
+    for prefix, native in browser.interfaces.items():
+        target, _, _ = interface_target(record, prefix)
+        logical = public_cookie_request("POST", prefix, NATIVE_LOGOUT_PATH)
+        async with native.lock:
+            native.cookies.set_cookie_header(logical)
+            if not logical.headers.get("cookie") or not target.has_upstream:
+                continue
+            headers = native_auth_headers(prefix, f"https://{env('AUTH_PROXY_PUBLIC_HOST')}")
+            headers["Cookie"] = logical.headers["cookie"]
+            try:
+                await upstream_client_for_agent(request, target).post(
+                    upstream_interface_url(target, NATIVE_LOGOUT_PATH), headers=headers, timeout=5.0
+                )
+            except httpx.RequestError as exc:
+                log_auth_event(
+                    "native_logout_failed", request, agent_id=str(target.agent_id), detail=exc.__class__.__name__
+                )
 
 
 @app.websocket("/{path:path}")
@@ -1082,6 +1377,9 @@ async def proxy_websocket(path: str, websocket: WebSocket):
     config = load_config()
     current_path = request_path(websocket)
     explicit_agent = target_agent_id(current_path)
+    if env("AUTH_PROXY_PUBLIC_HOST") and not valid_public_request(websocket, websocket=True):
+        await websocket.close(code=4403)
+        return
 
     log_debug_event(
         "ws_request_received",
@@ -1119,6 +1417,7 @@ async def proxy_websocket(path: str, websocket: WebSocket):
         session_data["agent"],
         websocket,
         authenticated_username=session_data["username"],
+        browser=session_data.get("browser"),
     )
 
 
@@ -1128,6 +1427,12 @@ async def proxy(path: str, request: Request):
     config = load_config()
     current_path = request_path(request)
     explicit_agent = target_agent_id(current_path)
+    public_host = env("AUTH_PROXY_PUBLIC_HOST")
+    if public_host and not valid_public_request(request):
+        return unauthorized_response()
+
+    if public_host and current_path in {NATIVE_LOGOUT_PATH, DASHBOARD_PREFIX + NATIVE_LOGOUT_PATH}:
+        return await logout(request) if request.method == "POST" else unauthorized_response()
 
     log_debug_event(
         "request_received",
@@ -1221,14 +1526,23 @@ async def proxy(path: str, request: Request):
 
         LOGIN_THROTTLE.clear(throttle_keys)
         response = RedirectResponse(next_path, status_code=303)
+        if public_host:
+            await revoke_browser_session(request, config)
+            session_id = secrets.token_urlsafe(32)
+            request.app.state.browser_sessions[session_id] = BrowserSession(
+                username, target_record.agent_id, config.user_domain, time.monotonic() + SESSION_TTL_SECONDS
+            )
+            response.headers["Clear-Site-Data"] = '"cache", "storage"'
+        else:
+            session_id = session_serializer(config).dumps(session_payload(username, target_record, config))
         response.set_cookie(
             SESSION_COOKIE,
-            session_serializer(config).dumps(session_payload(username, target_record, config)),
+            session_id,
             max_age=SESSION_TTL_SECONDS,
             path="/",
             httponly=True,
             samesite="lax",
-            secure=request.headers.get("x-forwarded-proto", "http") == "https",
+            secure=bool(public_host) or request.headers.get("x-forwarded-proto", "http") == "https",
         )
         log_auth_event(
             "auth_success",
@@ -1253,8 +1567,16 @@ async def proxy(path: str, request: Request):
             next_path=normalize_next_path(request_next_path(request), "/"),
         )
 
+    if public_host and current_path == DASHBOARD_PREFIX + LOGIN_PATH:
+        if session_data is not None:
+            return RedirectResponse(DASHBOARD_PREFIX + "/", status_code=303)
+        return login_form_response(config, request, next_path=DASHBOARD_PREFIX + "/")
+
     if session_data is None:
-        if request.method not in {"GET", "HEAD"}:
+        if request.method not in {"GET", "HEAD"} or (
+            public_host
+            and (current_path == "/notification-worker.js" or interface_path(current_path)[1].startswith("/api/"))
+        ):
             log_auth_event(
                 "auth_failed",
                 request,
@@ -1268,6 +1590,14 @@ async def proxy(path: str, request: Request):
             next_path=normalize_next_path(request_next_path(request), "/"),
         )
 
+    if public_host and request.url.path == DASHBOARD_PREFIX:
+        suffix = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(DASHBOARD_PREFIX + "/" + suffix, status_code=308)
+    if public_host:
+        _, _, upstream_path = interface_target(session_data["agent"], request.url.path)
+        if upstream_path.startswith("/auth/") or upstream_path.rstrip("/") == LOGIN_PATH:
+            return unauthorized_response()
+
     log_auth_event(
         "auth_success",
         request,
@@ -1279,6 +1609,7 @@ async def proxy(path: str, request: Request):
         session_data["agent"],
         request,
         authenticated_username=session_data["username"],
+        browser=session_data.get("browser"),
     )
 
 
@@ -1293,6 +1624,7 @@ def run_server():
         port=env_int("AUTH_PROXY_PORT", 9119),
         proxy_headers=True,
         forwarded_allow_ips="*",
+        access_log=False,
     )
 
 

@@ -6,6 +6,7 @@ through fastapi.testclient with a real HTTP upstream. They are skipped when the
 pinned dependencies from tests/requirements-auth.txt are not installed.
 """
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -36,6 +37,26 @@ class EchoUpstreamHandler(BaseHTTPRequestHandler):
     """Upstream stand-in: echoes method, path and request headers as JSON."""
 
     def _respond(self):
+        if self.path == "/assets/dashboard-fixture.js" and self.headers.get("X-Forwarded-Prefix") != "/dashboard":
+            self.send_error(404)
+            return
+        if self.path == "/auth/password-login":
+            login = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            password = login.pop("password")
+            if login != {"provider": "basic", "username": "ns8"} or password not in {"upstream-only", "second-fixture"}:
+                self.send_error(401)
+                return
+            prefix = self.headers.get("X-Forwarded-Prefix", "")
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Set-Cookie", f"native={prefix or 'webapp'}; Secure; Path={prefix}/")
+            self.send_header("Set-Cookie", f"refresh=second; Secure; Path={prefix}/")
+            if password == "second-fixture":
+                self.send_header("Set-Cookie", f"other=agent3; Secure; Path={prefix}/")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         payload = {
             "method": self.command,
             "path": self.path,
@@ -150,6 +171,74 @@ class AuthProxyHttpTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('<form method="post" action="/login">', response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_native_sessions_route_to_two_interfaces_and_revoke_on_logout(self):
+        env = {
+            "AUTH_PROXY_PUBLIC_HOST": "agents.example.org",
+            "AUTH_PROXY_AGENT_PASSWORD_1": "upstream-only",
+            "AUTH_PROXY_AGENT_PASSWORD_3": "second-fixture",
+        }
+        config = self.authproxy.load_config()
+        from dataclasses import replace
+
+        record = replace(config.agents_by_id[1], webapp_url=self.upstream_url)
+        second = replace(config.agents_by_id[3], webapp_url=self.upstream_url)
+        config = replace(config, agents_by_id={1: record, 3: second}, agents_by_user={"alice": record, "carol": second})
+        with mock.patch.dict(os.environ, env), mock.patch.object(self.authproxy, "load_config", return_value=config):
+            with self.client() as client:
+                self.login(client)
+                signed_in_cookie = client.cookies.get(self.authproxy.SESSION_COOKIE)
+                webapp = client.get("/api/auth/me")
+                dashboard = client.get(
+                    "/dashboard/api/auth/me", headers={"X-Forwarded-Prefix": "/untrusted", "Authorization": "Bearer x"}
+                )
+                self.assertEqual(webapp.json()["headers"]["cookie"], "native=webapp; refresh=second")
+                self.assertEqual(dashboard.json()["path"], "/api/auth/me")
+                self.assertEqual(dashboard.json()["headers"]["x-forwarded-prefix"], "/dashboard")
+                self.assertEqual(dashboard.json()["headers"]["cookie"], "native=/dashboard; refresh=second")
+                self.assertNotIn("authorization", dashboard.json()["headers"])
+                self.assertNotIn("set-cookie", dashboard.headers)
+                asset = client.get("/assets/dashboard-fixture.js")
+                self.assertEqual(asset.json()["headers"]["x-forwarded-prefix"], "/dashboard")
+                self.assertEqual(asset.json()["path"], "/assets/dashboard-fixture.js")
+                self.assertEqual(
+                    client.get("/api/auth/me", headers={"Origin": "https://other.example"}).status_code, 401
+                )
+                client.post("/dashboard/auth/logout", follow_redirects=False)
+                self.assertEqual(client.get("/notification-worker.js").status_code, 401)
+                login_page = client.get("/dashboard/login")
+                self.assertIn('name="next" value="/dashboard/"', login_page.text)
+                self.assertEqual(
+                    self.login(client, username="carol", next_path="/dashboard/login").headers["location"],
+                    "/dashboard/",
+                )
+                self.assertIn("other=agent3", client.get("/api/auth/me").json()["headers"]["cookie"])
+                client.cookies.set(self.authproxy.SESSION_COOKIE, signed_in_cookie)
+                self.assertEqual(client.post("/api/sessions").status_code, 401)
+
+    def test_native_stream_closes_when_browser_session_ends(self):
+        async def verify():
+            pending_read = asyncio.Event()
+            release_read = asyncio.Event()
+
+            async def chunks():
+                yield b"first"
+                pending_read.set()
+                await release_read.wait()
+                yield b"after logout"
+
+            upstream = mock.Mock(aiter_raw=chunks, aclose=mock.AsyncMock())
+            browser = self.authproxy.BrowserSession("alice", 1, "example.org", float("inf"))
+            stream = self.authproxy.stream_while_signed_in(browser, upstream)
+            self.assertEqual(await anext(stream), b"first")
+            reading = asyncio.create_task(anext(stream))
+            await pending_read.wait()
+            await self.authproxy.close_browser_session(browser)
+            with self.assertRaises(StopAsyncIteration):
+                await asyncio.wait_for(reading, timeout=1)
+            upstream.aclose.assert_awaited_once()
+
+        asyncio.run(verify())
 
     def test_anonymous_non_get_is_401(self):
         with self.client() as client:

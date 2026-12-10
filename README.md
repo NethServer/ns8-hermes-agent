@@ -43,11 +43,14 @@ runagent -m hermes-agent1 podman exec -it hermes-1 hermes
 
 New agents have the [NethServer skills repository](https://github.com/NethServer/agents) registered as a skill source, called a *tap*. In a Hermes session, run `/skills tap list` to see it. For an existing agent, run `/skills tap add NethServer/agents` to opt in. Install the individual skills you want to use.
 
-## Publish the dashboard
+## Publish the webapp and dashboard
 
 1. In **Settings**, enter a hostname such as `agents.example.org` under **Agent dashboard virtualhost**. The hostname must resolve to the NS8 node. Select the **Dashboard user domain** and enable **Request a Let's Encrypt certificate** if NS8 should obtain the certificate.
 2. Edit the agent you just created, choose its **Allowed user**, and save the edit. This also applies the shared settings. Each additional agent needs a different user from the same domain.
-3. Open `https://agents.example.org/` using your chosen hostname and sign in with the assigned domain account. The shared login opens that user's running agent. The `/hermes-1/` link in Settings leads to the login or session-status page for agent 1.
+3. Open `https://agents.example.org/` using your chosen hostname and sign in with the assigned domain account. The shared login opens that user's webapp. Add `/dashboard/` to the hostname to open the existing Hermes dashboard with the same login. The `/hermes-1/` link in Settings leads to the login or session-status page for agent 1.
+
+After upgrading to Hermes v1, update bookmarks to dashboard pages by adding `/dashboard` before the old path.
+Signing out of either interface ends the shared session and stops webapp notifications for that browser.
 
 If you publish several existing agents at once or switch them to a different domain, assign a user to every agent in one `configure-module` request. Settings clears the assignments when you switch domains, and saving an individual edit submits the full list. [Command-line configuration](#manage-the-instance-from-the-command-line)
 
