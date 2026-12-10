@@ -36,8 +36,10 @@ RUN npm install -g --prefix /usr/local @qwen-code/qwen-code@0.29.0 \
 
 # Hermes replaces the baked venv when an operator enables an extra. Extend the
 # project's frozen dependency graph and retain the base image's selected extras.
-RUN --mount=type=bind,source=ocr-dependencies.patch,target=/tmp/ocr-dependencies.patch \
-    git apply /tmp/ocr-dependencies.patch && "$HERMES_PYTHON" - <<'PYTHON'
+COPY ocr-dependencies.patch ns8-webapp-listener.patch /tmp/
+RUN git apply /tmp/ocr-dependencies.patch /tmp/ns8-webapp-listener.patch \
+    && rm /tmp/ocr-dependencies.patch /tmp/ns8-webapp-listener.patch \
+    && "$HERMES_PYTHON" - <<'PYTHON'
 from importlib.metadata import version
 from pathlib import Path
 import tomllib

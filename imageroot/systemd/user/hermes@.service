@@ -36,6 +36,7 @@ ExecStart=runagent /usr/bin/podman run \
 		--env HERMES_DASHBOARD_PORT=9120 \
 		--mount type=volume,src=hermes-agents-home,dst=/opt/data,subpath=%i \
 		--volume %S/state/agents/%i/managed/config.yaml:/etc/ns8-hermes/config.yaml:ro,z \
+		--volume %S/state/agents/%i/managed/.env:/etc/ns8-hermes/.env:ro,z \
 		--tz=${TIMEZONE} \
 		${HERMES_AGENT_HERMES_IMAGE} \
 		hermes gateway run

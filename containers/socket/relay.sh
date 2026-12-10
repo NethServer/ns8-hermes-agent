@@ -30,7 +30,7 @@ frontend hermes-webapp
   default_backend hermes-webapp
 
 backend hermes-webapp
-  server agent 127.0.0.1:9121
+  server agent abns@ns8-hermes-webapp
 CONFIG
 
 exec /usr/sbin/haproxy -W -db -f "$config"

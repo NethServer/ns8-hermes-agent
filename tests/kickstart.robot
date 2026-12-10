@@ -188,6 +188,11 @@ Check if a user domain can be provisioned for dashboard login
     List Should Contain Value    ${users}    ${ALLOWED_USER}
 
 Check if publishing the dashboard creates the shared route and auth proxy
+    # Preserve home settings that could otherwise shadow managed credentials
+    # or collide with the published webapp listener.
+    ${rc} =    Execute Command    runagent -m ${module_id} podman exec --user hermes hermes-1 sh -c 'printf "%s\\n" HERMES_DASHBOARD_BASIC_AUTH_USERNAME=previous HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=fixture-only API_SERVER_PORT=9121 >> /opt/data/.env'
+    ...    return_rc=True    return_stdout=False
+    Should Be Equal As Integers    ${rc}    0
     Run Module Action    ${module_id}    configure-module    {"base_virtualhost":"${DASHBOARD_HOST}","user_domain":"${USER_DOMAIN}","lets_encrypt":false,"agents":[{"id":1,"name":"Foo Bar","role":"developer","status":"start","allowed_user":"${ALLOWED_USER}"}]}
     Wait Until Agent Runtime Is Settled    1
     Wait Until Auth Proxy Is Active
@@ -225,6 +230,11 @@ Check if publishing the dashboard creates the shared route and auth proxy
     Should Be Equal    ${good_login}    303
     Wait Until Keyword Succeeds    120s    2s    Verify Hermes Native Session    /api/auth/me
     Verify Hermes Native Session    /dashboard/api/auth/me
+    ${api_output}    ${rc} =    Execute Command    runagent -m ${module_id} podman exec hermes-1 sh -c 'curl -fsS -H "Authorization: Bearer $API_SERVER_KEY" http://127.0.0.1:9121/v1/models'
+    ...    return_rc=True
+    Should Be Equal As Integers    ${rc}    0    Preserved API listener is unavailable
+    ${models} =    Evaluate    json.loads($api_output)    json
+    Should Be Equal    ${models['object']}    list
     ${logout} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -b ${COOKIE_JAR} -X POST ${PUBLIC_URL}/dashboard/auth/logout
     Should Be Equal    ${logout}    303
     ${revoked} =    Execute Command    ${PUBLIC_CURL} -o /dev/null -w '\%{http_code}' -b ${COOKIE_JAR} ${PUBLIC_URL}/api/auth/me

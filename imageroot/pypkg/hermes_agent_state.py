@@ -25,6 +25,7 @@ AGENT_DASHBOARD_SOCKETS_DIR = Path("dashboard-sockets")
 AUTHPROXY_SOCKET_MOUNT_DIR = "/sockets"
 AGENT_PUBLIC_ENVFILE = "agent.env"
 AGENT_MANAGED_CONFIG = Path("managed") / "config.yaml"
+AGENT_MANAGED_ENVFILE = Path("managed") / ".env"
 # Derived, never backed up: records what each running unit was last started
 # with so configure-module can leave unchanged agents alone.
 RUNTIME_FINGERPRINTS_FILE = Path("runtime-fingerprints.json")
@@ -329,6 +330,7 @@ def agent_runtime_fingerprint(agent_id, environment=None):
             "public_env": _read_text_or_empty(agent_dir / AGENT_PUBLIC_ENVFILE),
             "secrets": _read_text_or_empty(SECRETS_DIR / f"{agent_id}.env"),
             "managed_config": _read_text_or_empty(agent_dir / AGENT_MANAGED_CONFIG),
+            "managed_env": _read_text_or_empty(agent_dir / AGENT_MANAGED_ENVFILE),
             "environment": {key: environment.get(key, "") for key in AGENT_RUNTIME_ENV_KEYS},
         }
     )

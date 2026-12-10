@@ -1,0 +1,104 @@
+--- a/gateway/webapp_listener.py
++++ b/gateway/webapp_listener.py
+@@ -87,6 +87,15 @@
+     the Webapp on (an invalid one reads as the default), so Web Access shows and registers the
+     address the gateway will bind. *document*: the config to judge instead of reading *home*'s (a
+     caller that resolved it without the side effects of ``load_config``)."""
++    if Path(home).resolve() == Path("/opt/data"):
++        from hermes_cli.managed_scope import load_managed_config
++
++        managed_webapp = load_managed_config().get("ns8_webapp") or {}
++        public_url = _public_url(managed_webapp.get("public_url"))
++        if public_url:
++            # This surface reaches the relay over a pod-local Unix socket.
++            # Native clients still use the gateway's ephemeral loopback port.
++            return WebappSettings(enabled=True, port=0, public_url=public_url)
+     path = Path(home) / "config.yaml"
+     from ruamel.yaml.error import YAMLError
+
+--- a/gateway/run_api.py
++++ b/gateway/run_api.py
+@@ -307,8 +307,25 @@
+                                 dual_stack=family == socket.AF_INET6 and address[0] == "::")
+     _ACTIVE_RUNNER = runner
+     companion = None
++    relay = None
+     try:
+         _bind_primary(listener, address, state.loopback_companion)
++        if webapp is not None and port == 0:
++            from gateway.config import Platform
++            from gateway.platforms.api_server import listen_address
++
++            api = runner.config.platforms.get(Platform.API_SERVER)
++            _, api_port = listen_address(api.extra if api else {})
++            if listener.getsockname()[1] == api_port:
++                # Hold that port until the kernel gives us a different one.
++                with listener:
++                    listener = _listener_socket(family, kind, proto, 0)
++                    _bind_primary(listener, address, state.loopback_companion)
++            relay = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++            # HAProxy's abns@ address uses the entire Linux sun_path field.
++            relay.bind(b"\0ns8-hermes-webapp".ljust(108, b"\0"))
++            relay.listen(config.backlog)
++            relay.setblocking(False)
+         if port:
+             # Under SO_REUSEADDR another socket may bind a fixed port too, and the first to listen
+             # owns it. Listening now settles that before the dashboard mounts, so a lost race falls
+@@ -329,7 +346,7 @@
+             await mount.ensure()
+         server.lifespan = config.lifespan_class(config)
+         install_proactor_accept_guard(asyncio.get_running_loop())
+-        sockets = [listener] if companion is None else [listener, companion]
++        sockets = [sock for sock in (listener, companion, relay) if sock is not None]
+         await server.startup(sockets=sockets)
+         if not server.started or server.should_exit:
+             raise RuntimeError("gateway API lifespan startup failed")
+@@ -337,6 +354,8 @@
+         listener.close()
+         if companion is not None:
+             companion.close()
++        if relay is not None:
++            relay.close()
+         _ACTIVE_RUNNER = None
+         await mount.close()
+         raise
+@@ -352,6 +371,8 @@
+                 listener.close()
+                 if companion is not None:
+                     companion.close()
++                if relay is not None:
++                    relay.close()
+                 try:
+                     await mount.close()
+                 finally:
+--- a/gateway/run_runtime_listener.py
++++ b/gateway/run_runtime_listener.py
+@@ -115,7 +115,7 @@
+     from gateway import run_api, run_runtime
+     from gateway.run_common import startup_should_abort
+     from gateway.webapp_listener import (
+-        STARTING, bind_origin, browser_session_token, dial_origin, listener_plan,
++        STARTING, bind_origin, browser_session_token, listener_plan,
+         register_control_verbs,
+     )
+     from hermes_constants import get_hermes_home
+@@ -163,7 +163,7 @@
+             return
+         runner.session_api = handle
+         if webapp is not None:
+-            runner.webapp_status = {"state": "serving", "url": dial_origin(host, port), "reason": None}
++            runner.webapp_status = {"state": "serving", "url": handle.api_origin, "reason": None}
+             if own := bind_origin(host, port):  # a specific address: the one a browser opens
+                 runner.webapp_status["address"] = own
+     runner.session_runtime_descriptor['api_origin'] = runner.session_api.api_origin
+--- a/hermes_cli/webapp_launcher.py
++++ b/hermes_cli/webapp_launcher.py
+@@ -394,6 +394,8 @@
+     settings = webapp_settings(target)
+     if settings.reason:
+         return {}, _off_message(target, "run hermes webapp again")
++    if settings.enabled and settings.port == 0 and (host is not None or port is not None):
++        return {}, "NS8 manages this Webapp address. Change its public hostname in the module settings."
+     changes: dict = {}
+     if host is not None:
+         canonical = _configured_address({"host": host})[0]

@@ -2134,8 +2134,6 @@ class HermesModuleStateTest(unittest.TestCase):
                     "AGENT_NAME",
                     "AGENT_ROLE",
                     "BASE_VIRTUALHOST",
-                    "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS",
-                    "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
                     "HERMES_DASHBOARD_HOST",
                     "HERMES_DASHBOARD_PORT",
                     "SMTP_ENABLED",
@@ -2199,11 +2197,15 @@ class HermesModuleStateTest(unittest.TestCase):
             managed_config_path = Path("agents") / "1" / "managed" / "config.yaml"
             managed_config = json.loads(managed_config_path.read_text(encoding="utf-8"))
             self.assertEqual(managed_config["dashboard"]["public_url"], "https://agents.example.org/dashboard")
-            self.assertTrue(managed_config["webapp"]["enabled"])
-            self.assertEqual(managed_config["webapp"]["host"], "127.0.0.1")
-            self.assertEqual(managed_config["webapp"]["port"], 9121)
-            self.assertEqual(managed_config["webapp"]["public_url"], "https://agents.example.org")
+            self.assertEqual(managed_config["ns8_webapp"]["public_url"], "https://agents.example.org")
+            self.assertNotIn("webapp", managed_config)
             self.assertEqual(managed_config_path.stat().st_mode & 0o777, 0o644)
+            managed_env = read_envfile(managed_config_path.with_name(".env"))
+            self.assertEqual(managed_env["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"], "ns8")
+            self.assertEqual(managed_env["HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS"], "28800")
+            for name in ("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_SECRET"):
+                self.assertEqual(managed_env[name], agent_secrets[name])
+            self.assertIn(":/etc/ns8-hermes/.env:ro,z", SERVICE_TEMPLATE_PATH.read_text(encoding="utf-8"))
             self.assertFalse((Path("agents") / "1" / "home").exists())
 
     def test_sync_agent_runtime_files_creates_missing_agent_secrets_envfile(self):

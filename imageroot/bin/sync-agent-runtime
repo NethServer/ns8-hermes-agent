@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pypkg"))
 from hermes_agent_state import (
     AGENT_ALLOWED_USER_ENV,
     AGENT_MANAGED_CONFIG,
+    AGENT_MANAGED_ENVFILE,
     AGENT_PUBLIC_ENVFILE,
     AGENT_SECRET_KEY,
     AGENTS_DIR,
@@ -104,8 +105,6 @@ def build_agent_public_env(agent_data, shared_environment):
         # loopback listener is being published through an authenticated proxy.
         "HERMES_DASHBOARD_HOST": "127.0.0.1",
         "HERMES_DASHBOARD_PORT": "9120",
-        "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "ns8",
-        "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS": "28800",
     }
 
     base_virtualhost = (shared_environment.get(BASE_VIRTUALHOST_ENV) or "").strip().lower()
@@ -203,12 +202,7 @@ def build_agent_managed_config(shared_environment, agent_data):
 
     return {
         "dashboard": {"public_url": f"https://{public_host}/dashboard"},
-        "webapp": {
-            "enabled": True,
-            "host": "127.0.0.1",
-            "port": 9121,
-            "public_url": f"https://{public_host}",
-        },
+        "ns8_webapp": {"public_url": f"https://{public_host}"},
     }
 
 
@@ -299,6 +293,19 @@ def sync_agent_runtime_files(agent_id=None):
         agent.write_envfile(
             agent_secrets_path,
             agent_secrets,
+        )
+        # Hermes loads this after the preserved home .env. The container's
+        # hermes user can read the mounted file, while the host parent is 0700.
+        managed_env = {
+            "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "ns8",
+            "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS": "28800",
+            "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"],
+            "HERMES_DASHBOARD_BASIC_AUTH_SECRET": agent_secrets["HERMES_DASHBOARD_BASIC_AUTH_SECRET"],
+        }
+        write_private_textfile(
+            agent_dir / AGENT_MANAGED_ENVFILE,
+            "".join(f"{key}={value}\n" for key, value in managed_env.items()),
+            mode=0o644,
         )
 
     # The shared proxy requires credentials for every configured agent, even
