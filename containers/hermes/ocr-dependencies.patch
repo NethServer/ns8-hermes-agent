@@ -1,0 +1,87 @@
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -220,7 +220,10 @@
+   # 738 CPython reports sys_platform == 'android' and never matched.) Pre-GKI
+   # devices can still slip through; they get the same resolution failure as
+   # before, worked around by installing with `--no-deps` or an older release.
+-  "nemo-relay>=0.11,<0.12; ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64' and 'android' not in platform_release) or (sys_platform == 'linux' and platform_machine == 'aarch64' and 'android' not in platform_release) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'win32' and platform_machine == 'ARM64')) and python_version >= '3.14'",]
++  "nemo-relay>=0.11,<0.12; ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64' and 'android' not in platform_release) or (sys_platform == 'linux' and platform_machine == 'aarch64' and 'android' not in platform_release) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'win32' and platform_machine == 'ARM64')) and python_version >= '3.14'",
++  "pytesseract==0.3.13",
++  "pdf2image==1.17.1",
++]
+
+ [project.optional-dependencies]
+ # High-performance event loop — uvloop replaces the stdlib asyncio loop with
+--- a/uv.lock
++++ b/uv.lock
+@@ -2314,6 +2314,7 @@
+     { name = "openai" },
+     { name = "packaging" },
+     { name = "pathspec" },
++    { name = "pdf2image" },
+     { name = "pillow" },
+     { name = "pillow-heif" },
+     { name = "prompt-toolkit" },
+@@ -2322,6 +2323,7 @@
+     { name = "ptyprocess", marker = "sys_platform != 'win32'" },
+     { name = "pydantic" },
+     { name = "pyjwt", extra = ["crypto"] },
++    { name = "pytesseract" },
+     { name = "python-dotenv" },
+     { name = "python-multipart" },
+     { name = "pywin32", marker = "sys_platform == 'win32'" },
+@@ -2702,6 +2704,7 @@
+     { name = "packaging", marker = "python_full_version >= '3.14'", specifier = "==26.3" },
+     { name = "parallel-web", marker = "extra == 'parallel-web'", specifier = "==0.6.0" },
+     { name = "pathspec", marker = "python_full_version >= '3.14'", specifier = "==1.1.1" },
++    { name = "pdf2image", specifier = "==1.17.1" },
+     { name = "pdfplumber", marker = "extra == 'documents-pdf'", specifier = "==0.11.10" },
+     { name = "pilk", marker = "extra == 'silk'", specifier = "==0.2.4" },
+     { name = "pillow", marker = "python_full_version >= '3.14'", specifier = "==13.0.0" },
+@@ -2723,6 +2726,7 @@
+     { name = "pypdfium2", marker = "extra == 'documents-pdf'", specifier = "==5.14.0" },
+     { name = "pypinyin", marker = "extra == 'wake'", specifier = "==0.55.0" },
+     { name = "pypinyin", marker = "extra == 'wake-sherpa'", specifier = "==0.55.0" },
++    { name = "pytesseract", specifier = "==0.3.13" },
+     { name = "python-docx", marker = "extra == 'documents'", specifier = "==1.2.0" },
+     { name = "python-dotenv", marker = "python_full_version >= '3.14'", specifier = "==1.2.4" },
+     { name = "python-multipart", marker = "python_full_version >= '3.14'", specifier = ">=0.0.9,<1" },
+@@ -4568,6 +4572,18 @@
+ ]
+
+ [[package]]
++name = "pdf2image"
++version = "1.17.1"
++source = { registry = "https://pypi.org/simple" }
++dependencies = [
++    { name = "pillow" },
++]
++sdist = { url = "https://files.pythonhosted.org/packages/a0/8e/d9244ea63c6d339e6d9b8d742d2d9e74374e5e38f4637634917658fd01ac/pdf2image-1.17.1.tar.gz", hash = "sha256:8b78401a5536f794da666a1f4002befc2d5898bd4c14b819a05cca16865425c8", size = 13065, upload-time = "2026-11-26T18:48:48.564Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/2d/ef/04d01506cacea8e43891fe6d5f2ebe85336c5b56950cf1c2635ac836523b/pdf2image-1.17.1-py3-none-any.whl", hash = "sha256:d6afb16cf8558f494ec92142ab6ca03dff4f646faca5d7951af3412aa5c731f8", size = 11795, upload-time = "2026-11-26T18:48:47.645Z" },
++]
++
++[[package]]
+ name = "pdfminer-six"
+ version = "20260107"
+ source = { registry = "https://pypi.org/simple" }
+@@ -5447,6 +5463,19 @@
+ sdist = { url = "https://files.pythonhosted.org/packages/93/cd/112f092ec27cca83e0516de0a3368dbd9128c187fb6b52aaaa7cde39c96d/pypng-0.20220715.0.tar.gz", hash = "sha256:739c433ba96f078315de54c0db975aee537cbc3e1d0ae4ed9aab0ca1e427e2c1", size = 128992, upload-time = "2022-07-15T14:11:05.301Z" }
+ wheels = [
+     { url = "https://files.pythonhosted.org/packages/3e/b9/3766cc361d93edb2ce81e2e1f87dd98f314d7d513877a342d31b30741680/pypng-0.20220715.0-py3-none-any.whl", hash = "sha256:4a43e969b8f5aaafb2a415536c1a8ec7e341cd6a3f957fd5b5f32a4cfeed902c", size = 58057, upload-time = "2022-07-15T14:11:03.713Z" },
++]
++
++[[package]]
++name = "pytesseract"
++version = "0.3.13"
++source = { registry = "https://pypi.org/simple" }
++dependencies = [
++    { name = "packaging" },
++    { name = "pillow" },
++]
++sdist = { url = "https://files.pythonhosted.org/packages/9f/a6/7d679b83c285974a7cb94d739b461fa7e7a9b17a3abfd7bf6cbc5c2394b0/pytesseract-0.3.13.tar.gz", hash = "sha256:4bf5f880c99406f52a3cfc2633e42d9dc67615e69d8a509d74867d3baddb5db9", size = 17689, upload-time = "2024-08-16T02:33:56.762Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/7a/33/8312d7ce74670c9d39a532b2c246a853861120486be9443eebf048043637/pytesseract-0.3.13-py3-none-any.whl", hash = "sha256:7a99c6c2ac598360693d83a416e36e0b33a67638bb9d77fdcac094a3589d4b34", size = 14705, upload-time = "2024-08-16T02:36:10.09Z" },
+ ]
+
+ [[package]]

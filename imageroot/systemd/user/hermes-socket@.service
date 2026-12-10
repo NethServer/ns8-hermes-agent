@@ -18,6 +18,7 @@ Type=notify
 NotifyAccess=all
 ExecStartPre=/usr/bin/install -d -m 0770 %S/state/dashboard-sockets
 ExecStartPre=-/usr/bin/rm -f %S/state/dashboard-sockets/agent-%i.sock
+ExecStartPre=-/usr/bin/rm -f %S/state/dashboard-sockets/agent-%i-webapp.sock
 ExecStartPre=-/usr/bin/podman rm --force hermes-socket-%i
 ExecStart=runagent /usr/bin/podman run \
 		--name hermes-socket-%i \
@@ -27,13 +28,12 @@ ExecStart=runagent /usr/bin/podman run \
 		--cgroups=no-conmon \
 		--pod hermes-pod-%i \
 		--volume %S/state/dashboard-sockets:/sockets:z \
+		--env AGENT_ID=%i \
 		--tz=${TIMEZONE} \
-		${HERMES_AGENT_SOCKET_IMAGE} \
-		-d \
-		UNIX-LISTEN:/sockets/agent-%i.sock,fork,unlink-early,mode=0660 \
-		TCP-CONNECT:127.0.0.1:9120
+		${HERMES_AGENT_SOCKET_IMAGE}
 ExecStop=/usr/bin/podman stop --ignore --time 10 hermes-socket-%i
 ExecStopPost=-/usr/bin/podman rm --force hermes-socket-%i
+ExecStopPost=-/usr/bin/rm -f %S/state/dashboard-sockets/agent-%i.sock %S/state/dashboard-sockets/agent-%i-webapp.sock
 TimeoutStopSec=70
 
 [Install]

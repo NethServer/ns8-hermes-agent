@@ -24,6 +24,8 @@ HERMES_RUNTIME_HOME = "/opt/data"
 AGENT_DASHBOARD_SOCKETS_DIR = Path("dashboard-sockets")
 AUTHPROXY_SOCKET_MOUNT_DIR = "/sockets"
 AGENT_PUBLIC_ENVFILE = "agent.env"
+AGENT_MANAGED_CONFIG = Path("managed") / "config.yaml"
+AGENT_MANAGED_ENVFILE = Path("managed") / ".env"
 # Derived, never backed up: records what each running unit was last started
 # with so configure-module can leave unchanged agents alone.
 RUNTIME_FINGERPRINTS_FILE = Path("runtime-fingerprints.json")
@@ -179,6 +181,15 @@ def agent_dashboard_socket_path(agent_id, socket_dir=AUTHPROXY_SOCKET_MOUNT_DIR)
     return str(Path(socket_dir) / agent_dashboard_socket_name(agent_id))
 
 
+def agent_webapp_socket_path(agent_id, socket_dir=AUTHPROXY_SOCKET_MOUNT_DIR):
+    # Keep the dashboard socket name stable for upgrades; the Webapp listener
+    # gets its own socket because it has a separate upstream port and auth gate.
+    if not isinstance(agent_id, int) or agent_id < 1 or agent_id > MAX_AGENTS:
+        raise ValueError(f"agent id must be between 1 and {MAX_AGENTS}")
+
+    return str(Path(socket_dir) / f"agent-{agent_id}-webapp.sock")
+
+
 def read_agent_state_report():
     """Read every agents/<id>/metadata.json and separate valid from broken ones.
 
@@ -318,6 +329,8 @@ def agent_runtime_fingerprint(agent_id, environment=None):
             "metadata": _read_text_or_empty(agent_dir / "metadata.json"),
             "public_env": _read_text_or_empty(agent_dir / AGENT_PUBLIC_ENVFILE),
             "secrets": _read_text_or_empty(SECRETS_DIR / f"{agent_id}.env"),
+            "managed_config": _read_text_or_empty(agent_dir / AGENT_MANAGED_CONFIG),
+            "managed_env": _read_text_or_empty(agent_dir / AGENT_MANAGED_ENVFILE),
             "environment": {key: environment.get(key, "") for key in AGENT_RUNTIME_ENV_KEYS},
         }
     )
