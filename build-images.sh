@@ -61,7 +61,7 @@ echo "Build static UI files with node..."
 buildah run \
     --workingdir=/usr/src/ui \
     nodebuilder-hermes-agent \
-    sh -c "yarn install && yarn build"
+    sh -c "yarn install --immutable && yarn build"
 
 build_component_image "hermes-agent-auth" "containers/auth"
 build_component_image "hermes-agent-hermes" "containers/hermes"
